@@ -7,6 +7,7 @@
 """
 
 import base64
+import bisect
 import hashlib
 import io
 import os
@@ -499,6 +500,15 @@ TEXTS = {
         "chap_win_copy": "复制",
         "chap_win_new": "创建章节",
         "chap_win_copied": "已复制",
+        # 预览窗口右上角：正则搜索（首次点 = 跳到首个匹配，再点 = 下一个，循环）
+        "chap_find_re": "正则",
+        "chap_find_btn": "搜索",
+        "chap_find_next": "下一个",
+        "chap_find_clear": "清除",
+        "chap_find_hit": "第 {0}/{1} 个匹配",
+        "chap_find_none": "没有匹配结果",
+        "chap_find_bad": "正则表达式无效：{0}",
+        "chap_find_more": "（已达上限 {0} 个）",
         "chap_new_title": "创建章节",
         "chap_new_hint": "章节标题",
         "chap_new_empty": "章节标题不能为空。",
@@ -799,6 +809,14 @@ TEXTS = {
         "chap_win_copy": "Copy",
         "chap_win_new": "New chapter",
         "chap_win_copied": "Copied",
+        "chap_find_re": "Regex",
+        "chap_find_btn": "Search",
+        "chap_find_next": "Next",
+        "chap_find_clear": "Clear",
+        "chap_find_hit": "Match {0}/{1}",
+        "chap_find_none": "No matches",
+        "chap_find_bad": "Invalid regular expression: {0}",
+        "chap_find_more": " (capped at {0})",
         "chap_new_title": "Create chapter",
         "chap_new_hint": "Chapter title",
         "chap_new_empty": "The chapter title cannot be empty.",
@@ -2580,6 +2598,19 @@ CHAP_VIEW_CHUNK = 600   # 每次续载多少行
 CHAP_VIEW_BACK = 120    # 打开时在目标章上方先垫多少行（能看到上一章结尾）
 CHAP_VIEW_EDGE = 0.01   # 距顶/底多近就触发续载（占当前已载入内容的比例）
 
+# 右上角正则搜索：一次最多收集多少处匹配。`.*`、`\w` 这种正则在几十万字上
+# 能刷出几十万个零长/超长匹配，全量建 tag 会把窗口冻住，所以到上限就停下
+# 并在提示里说明「已截断」——循环搜索只在已收集到的这批里转。
+CHAP_FIND_MAX = 5000
+CHAP_HIT_BG = "#FFEFB8"    # 全部匹配：淡黄底，正文照常能读
+CHAP_HIT_CUR_BG = "#FFC24D"  # 当前匹配：橙底，与其它匹配一眼分得开
+
+
+def _short_err(e):
+    """re.error 的原文可能又长又带换行：截短了才放得进右上角那一行提示。"""
+    s = " ".join(str(e).split())
+    return s if len(s) <= 60 else s[:57] + "…"
+
 
 class ChapterReader:
     """逐行正文窗口：按需插入原文行、滚动续载，打开即定位到指定章。
@@ -2587,6 +2618,10 @@ class ChapterReader:
     底栏「复制」「创建章节」两个按钮跟着行选中走：没选中任何一行时置灰，
     选中一行就能把这一行原文复制走，或者以它当标题行新建一章
     （on_create 由主界面提供，负责记账、落盘、重刷列表）。
+
+    右上角是正则搜索：匹配在「全文」上算（内存里的 lines），但染色与跳转只在
+    已载入的窗口里做——命中行不在窗口里就按 jump_to 同一套方式重载一段
+    （上方垫 CHAP_VIEW_BACK 行 + 一屏 CHAP_VIEW_CHUNK 行），之后照旧滚动续载。
     """
 
     def __init__(self, master, book, text, starts, target=0, S=None, on_create=None):
@@ -2609,6 +2644,13 @@ class ChapterReader:
         self._target = 0            # 双击的那一章（布局完成后还要再居中一次）
         self._centered = False
         self._center_hooked = False
+        # ---- 搜索状态：拼好的全文、行首偏移、命中表、当前第几个
+        self._full = None           # 首次搜索才拼（不用搜索的人不付这份内存）
+        self._row_off = None        # 每行的起始字符偏移，偏移 → 行号靠它二分
+        self._hits = []             # [(起始行, 起始列, 结束行, 结束列)]
+        self._hit_i = -1            # 当前命中在 _hits 里的下标，-1 = 还没跳
+        self._hit_src = ""          # 上次搜索用的正则原文：一样就是「下一个」
+        self._hit_more = False      # 命中数撞了 CHAP_FIND_MAX 的上限
         self._build(master, book)
         self.jump_to(target)
 
@@ -2641,11 +2683,35 @@ class ChapterReader:
 
         head = tk.Frame(win, bg=CARD, highlightthickness=1, highlightbackground=LINE)
         head.pack(fill="x", padx=px(10), pady=(px(10), px(6)))
-        tk.Label(head, text=name, bg=CARD, fg=INK, font=FONT_B, anchor="w",
-                 padx=px(10), pady=px(3)).pack(fill="x")
-        self.meta = tk.Label(head, text="", bg=CARD, fg=MUTED, font=FONT_S,
+        # 第一行：左边书名，右边搜索条（靠 right + left expand 把它顶到右上角）
+        top = tk.Frame(head, bg=CARD)
+        top.pack(fill="x")
+        tk.Label(top, text=name, bg=CARD, fg=INK, font=FONT_B, anchor="w",
+                 padx=px(10), pady=px(3)).pack(side="left", fill="x", expand=True)
+        find = tk.Frame(top, bg=CARD)
+        find.pack(side="right", padx=(0, px(8)), pady=px(3))
+        tk.Label(find, text=S["chap_find_re"], bg=CARD, fg=MUTED,
+                 font=FONT_S).pack(side="left", padx=(0, px(4)))
+        self.var_find = tk.StringVar()
+        self.ent_find = ttk.Entry(find, textvariable=self.var_find, width=24)
+        self.ent_find.pack(side="left")
+        # 回车 = 点「搜索」；Esc 只清搜索，不关整个窗口（关窗仍是窗口级 Esc）
+        self.ent_find.bind("<Return>", lambda _e: (self._search(), "break")[1])
+        self.ent_find.bind("<Escape>", lambda _e: (self._clear_find(), "break")[1])
+        self.btn_find = ttk.Button(find, text=S["chap_find_btn"],
+                                   style="Accent.TButton", command=self._search)
+        self.btn_find.pack(side="left", padx=(px(6), 0))
+        ttk.Button(find, text=S["chap_find_clear"], style="Soft.TButton",
+                   command=self._clear_find).pack(side="left", padx=(px(4), 0))
+        # 第二行：左边章节/行数信息，右边搜索反馈（第几个匹配、无结果、正则写坏）
+        sub = tk.Frame(head, bg=CARD)
+        sub.pack(fill="x")
+        self.meta = tk.Label(sub, text="", bg=CARD, fg=MUTED, font=FONT_S,
                              anchor="w", padx=px(10), pady=px(3))
-        self.meta.pack(fill="x")
+        self.meta.pack(side="left", fill="x", expand=True)
+        self.hit_lbl = tk.Label(sub, text="", bg=CARD, fg=MUTED, font=FONT_S,
+                                anchor="e", padx=px(10), pady=px(3))
+        self.hit_lbl.pack(side="right")
 
         body = ttk.Frame(win)
         body.pack(fill="both", expand=True, padx=px(10), pady=(0, px(4)))
@@ -2663,6 +2729,11 @@ class ChapterReader:
         # 行选中：只设底色。用内置 sel 标记会触发 Tk 反复重排文本（每点一次
         # 总高度都在涨、画面慢慢漂），自定义 tag 没有这个毛病
         self.txt.tag_configure("rowsel", background="#D8E4F2")
+        # 搜索命中：只铺底色、不动字体，正文本身仍按原样读。
+        # 先配 "hit"（全部匹配）再配 "hitcur"（当前匹配）：后配置的优先级更高，
+        # 所以当前那一处会稳稳盖在其它匹配（以及行选中底色）之上。
+        self.txt.tag_configure("hit", background=CHAP_HIT_BG)
+        self.txt.tag_configure("hitcur", background=CHAP_HIT_CUR_BG)
         self.txt.configure(state="disabled")
         self.txt.bind("<MouseWheel>", self._wheel)
         # 单击选中整行（列表式交互）：默认的字符级选区和插入光标在这里都别要；
@@ -2780,6 +2851,10 @@ class ChapterReader:
             self._update_stat()
         finally:
             self._loading = False
+        # 新插进来的这一段里可能还压着别的匹配（向上补、向下补都会遇到）：
+        # 每次装载后按新范围重刷一遍命中底色，高亮才不会随滚动断档。
+        if self._hits:
+            self._paint_hits()
         # 内容还没铺满一屏时不会产生滚动，这里主动再补一块，直到铺满
         try:
             first, last = self.txt.yview()
@@ -2955,6 +3030,172 @@ class ChapterReader:
 
     def _yview(self, *args):
         self._safe(lambda: self.txt.yview(*args))
+
+    # -------------------------------------------------------- 正则搜索
+    #
+    # 匹配在「全文」上算（self.lines 拼起来的那一份），所以结果覆盖整本书，
+    # 不受「只载入了附近几百行」的限制；但染色与滚动只对已载入的窗口做：
+    # 命中行落在窗口外时先按块重载一段（与 jump_to 同一套 _load/_maybe_load），
+    # 之后的滚动照旧续载 —— 整本几十万字仍然不会一次性塞进 Text。
+    def _prepare_search(self):
+        """首次搜索时才拼全文并记下每行首偏移：偏移→(行, 列) 靠二分，不必逐行扫。"""
+        if self._full is None:
+            offs = []
+            pos = 0
+            for ln in self.lines:
+                offs.append(pos)
+                pos += len(ln) + 1     # +1 是拼接时补的那个换行符
+            self._row_off = offs
+            self._full = "\n".join(self.lines)
+        return self._full
+
+    def _row_col(self, off):
+        """字符偏移 → (原文行号, 行内列号)。"""
+        r = min(max(bisect.bisect_right(self._row_off, off) - 1, 0), self.rows - 1)
+        return r, off - self._row_off[r]
+
+    def _find_all(self, pat):
+        """全文中所有匹配，返回 [(起始行, 起始列, 结束行, 结束列)]。
+
+        零宽匹配（`^`、`$`、`a*`、纯断言）没有可以染色的字符，直接跳过，
+        否则一条 `a*` 就能在几十万字上刷出几十万个空标记。
+        """
+        text = self._prepare_search()
+        hits = []
+        more = False
+        for m in pat.finditer(text):
+            s, e = m.span()
+            if e <= s:
+                continue
+            if len(hits) >= CHAP_FIND_MAX:   # 撞上限：只留前面这些，提示里说明
+                more = True
+                break
+            sr, sc = self._row_col(s)
+            er, ec = self._row_col(e)
+            hits.append((sr, sc, er, ec))
+        self._hit_more = more
+        return hits
+
+    def _txt_idx(self, row, col):
+        """(原文行号, 列) → 控件索引：行越界就夹到已载入边界，列要加上行号栏的宽度。"""
+        r = min(max(row, self._lo), self._hi - 1)
+        line = r - self._lo + 1
+        if row < self._lo:
+            return "%d.0" % line
+        if row > self._hi - 1:
+            return "%d.0" % (line + 1)   # 越过尾部：落到控件末行的行首
+        # 行号栏是 "{:>6}  "，行号上千万时它会变长，所以按实际行号算宽度
+        return "%d.%d" % (line, col + len("{:>6}  ".format(r + 1)))
+
+    def _paint_hits(self):
+        """给已载入范围内的匹配铺底色：当前那处用 hitcur，其余用 hit。"""
+        try:
+            self.txt.tag_remove("hit", "1.0", "end")
+            self.txt.tag_remove("hitcur", "1.0", "end")
+            if self._hits and self._hi > self._lo:
+                for i, (sr, sc, er, ec) in enumerate(self._hits):
+                    if er < self._lo or sr >= self._hi:
+                        continue          # 整处都在窗口外，等续载到它再染
+                    self.txt.tag_add("hitcur" if i == self._hit_i else "hit",
+                                     self._txt_idx(sr, sc), self._txt_idx(er, ec))
+        except tk.TclError:
+            pass
+
+    def _search(self):
+        """搜索按钮 / 回车：正则改了就从首个匹配重来，没改就去下一个（到头绕回首个）。"""
+        raw = self.var_find.get()
+        if not raw:                      # 空输入 = 清除高亮，不当成写错正则
+            self._clear_find()
+            return
+        if raw != self._hit_src:         # 新正则：重算全部命中，重新从第 1 个开始
+            try:
+                pat = re.compile(raw)
+            except re.error as e:
+                # 写坏了就只提示，不动上一次的高亮，用户改完还能接着找
+                self._hint(self.S["chap_find_bad"].format(_short_err(e)), RED)
+                return
+            self._hit_src = raw
+            self._hits = self._find_all(pat)
+            self._hit_i = -1
+            if not self._hits:
+                self._paint_hits()       # 上一次的高亮一并撤掉
+                self._set_find_btn(False)
+                self._hint(self.S["chap_find_none"], RED)
+                return
+            self._set_find_btn(True)
+        elif not self._hits:             # 同一条正则本来就没命中：再点也还是没有
+            self._hint(self.S["chap_find_none"], RED)
+            return
+        self._goto_hit(self._hit_i + 1)   # 首次是 0，再点就是 1、2…，取模即循环
+
+    def _goto_hit(self, i):
+        """跳到第 i 个匹配（自动取模实现循环）；命中行不在窗口里就先重载一段。"""
+        n = len(self._hits)
+        if n <= 0:
+            return
+        self._hit_i = i % n
+        sr = self._hits[self._hit_i][0]
+        if sr < self._lo or sr >= self._hi:
+            self._reload_around(sr)
+        self._paint_hits()
+        self._see_row(sr)
+        self._update_hit_label()
+
+    def _reload_around(self, row):
+        """命中行不在已载入窗口里：清空控件后按 jump_to 的方式重载命中附近一段。
+
+        上方垫 CHAP_VIEW_BACK 行、下方铺 CHAP_VIEW_CHUNK 行，之后仍由
+        _maybe_load 往两侧续载，和打开窗口时的装载路径完全一致。
+        """
+        a = max(0, row - CHAP_VIEW_BACK)
+        b = min(self.rows, a + CHAP_VIEW_CHUNK)
+        try:
+            self.txt.configure(state="normal")
+            self.txt.delete("1.0", "end")
+            self.txt.configure(state="disabled")
+        except tk.TclError:
+            return
+        self._lo = self._hi = 0
+        self._sel_changed(False)         # 原来的行选中跟着文本一起没了
+        self._load(a, b, before=False)
+
+    def _see_row(self, row):
+        """把某行滚到窗口中间（与章节居中共用 _center_now）；还没布局就退回 see。"""
+        idx = max(1, row - self._lo + 1)
+        if self._center_now(idx):
+            return
+        self._safe(lambda: self.txt.see("%d.0" % idx))
+
+    def _update_hit_label(self):
+        n = len(self._hits)
+        if n <= 0 or self._hit_i < 0:
+            return
+        more = self.S["chap_find_more"].format(CHAP_FIND_MAX) if self._hit_more else ""
+        self._hint(self.S["chap_find_hit"].format(self._hit_i + 1, n) + more)
+
+    def _set_find_btn(self, has_hits):
+        """有命中后按钮改叫「下一个」：一眼看出再点一次是继续往后找，而不是重搜。"""
+        text = self.S["chap_find_next"] if has_hits else self.S["chap_find_btn"]
+        self._safe(lambda: self.btn_find.configure(text=text))
+
+    def _hint(self, text, color=MUTED):
+        """右上角反馈行：正常的「第 3/12 个匹配」用灰字，写错正则/没命中用红字。"""
+        self._safe(lambda: self.hit_lbl.configure(text=text, fg=color))
+
+    def _clear_find(self, _e=None):
+        """清除搜索状态：撤掉全部高亮、清空提示，输入框与按钮复原（Esc 也走这里）。"""
+        self._hits = []
+        self._hit_i = -1
+        self._hit_src = ""
+        self._hit_more = False
+        self._paint_hits()
+        self._set_find_btn(False)
+        self._hint("")
+        try:
+            self.var_find.set("")
+        except tk.TclError:
+            return
+        self._safe(lambda: self.ent_find.focus_set())
 
     # -------------------------------------------------------- 杂项
     def _later(self, func, ms):
