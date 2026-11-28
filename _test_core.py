@@ -266,6 +266,13 @@ check("后记无号", jzcore.parse_chap_numbers("后记终（十年后）"), [])
 check("章标题不留空格", jzcore.parse_chap_numbers("第一章陨落的天才"), [(1, "章")])
 check("纯数字标题", jzcore.parse_chap_numbers("12、标题"), [(12, "章")])
 check("括号包裹", jzcore.parse_chap_numbers("【第1057章】大结局"), [(1057, "章")])
+check("带号番外按章号", jzcore.parse_chap_numbers("第1366章 番外一"), [(1366, "章")])
+check("番外在序号前也按章号", jzcore.parse_chap_numbers("番外一 第1366章"), [(1366, "章")])
+check("番外紧贴序号", jzcore.parse_chap_numbers("番外第1366章"), [(1366, "章")])
+check("全角序号带番外", jzcore.parse_chap_numbers("第１３６６章 番外一"), [(1366, "章")])
+check("带号番外不算独立番外", jzcore.is_extra_title("第1366章 番外一"), False)
+check("独立番外仍单独成组", jzcore.is_extra_title("番外一 小剧场"), True)
+check("独立番外没有正文号", jzcore.has_chap_number("番外一 小剧场"), False)
 
 print("== 11. 章节树校验 ==")
 
@@ -333,6 +340,21 @@ check("番外组不影响正文连号", r["bad"], 0)
 r = cks(["第%d章 t" % i for i in range(1, 11)] + ["后记一（十年后）", "后记终（十年后）"])
 check("后记按番外处理 无异常", r["bad"], 0)
 check("后记不占正文序号", r["total"], 12)
+
+r = cks(["第1365章 a", "第1366章 番外一", "第1367章 b"])
+check("带号番外纳入章节树", r["bad"], 0)
+check("带号番外进树计数", r["tree"], 3)
+check("带号番外有层级", r["depths"].get(2), 1)
+
+r = cks(["第1365章 a", "第1366章 b", "第1366章 番外一"])
+check("带号番外参与去重", r["marks"].get(3), "章节重复（第1366章）")
+
+r = cks(["第1章 a", "番外一 小剧场", "第2章 b"])
+check("独立番外不进正文连号", r["bad"], 0)
+check("独立番外仍计入树", r["tree"], 3)
+
+r = cks(["第1章 a", "第2章 b", "番外 12", "第4章 d"])
+check("独立番外的号不占正文空洞", r["marks"].get(4), "第3章缺失/顺序错误")
 
 # 倒金字塔兜底：105 章里夹一个「第50章 第1节」，节被当子章节 → 该章 fail，树退回 1 级
 r = cks(["第%d章 t" % i for i in range(1, 101)][:49] + ["第50章 第1节 小节"]

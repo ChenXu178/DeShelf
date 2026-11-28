@@ -1,0 +1,6 @@
+{
+  "python.terminal.launchArgs": [],
+  "debug.allowBreakpointsEverywhere": true,
+  "files.encoding": "utf8",
+  "files.eol": "\n"
+}

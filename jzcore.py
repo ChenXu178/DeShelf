@@ -2374,9 +2374,11 @@ def _locate_line(rec, lines):
 # 「智能分章」列表底部的「校验」栏：把每章标题解析成序号，按**本书实际出现的
 # 数字变化**动态分层（不预设「部 > 卷 > 章」的固定层级 —— 每本书写法不同），
 # 再从后往前复核每一层是否连号；缺章/顺序错误就写进校验栏。
-# 番外类章节单独成组计算，不计入正文序列。
+# 不带序号的番外类章节单独成组计算，不计入正文序列。
 
-# 番外/外传/后记：名字里带这些词的章节单独成数组（可能夹在正文中间，也可能自带序号）
+# 番外/外传/后记：名字里带这些词、**且标题里没有章节序号**的才算独立番外，单独
+# 成数组（「番外一 小剧场」「后记终」）；带序号的（「第1366章 番外一」）按普通
+# 章节进章节树，章号取「第1366章」，判定见 is_extra_title。
 CHAPTER_EXTRA_RE = re.compile(r"番外|外传|外傳|特别篇|特別篇|后记|後記")
 
 _CK_LABEL = {
@@ -2450,10 +2452,15 @@ def cn_to_int(s):
     return total + section + num
 
 
-# 番外自带的序号：「番外一」「番外 12」「特别篇 3」「后记一」
+# 番外自带的序号：「番外一」「番外 12」「特别篇 3」「后记一」。
+# 只在标题里**没有**「第X章/卷N/Chapter N」时才启用（见 chapter_number_spans）。
 _EXTRA_NO_RE = re.compile(
     r"(?P<u>番外|外传|外傳|特别篇|特別篇|后记|後記)\s*(?P<n>[0-9０-９]{1,6}"
     r"|[〇零○一二三四五六七八九十百千]{1,8})")
+# 这些「单位字」是番外标记词本身，不算章节序号
+_EXTRA_UNITS = frozenset(("番外", "外传", "外傳", "特别篇", "特別篇", "后记", "後記"))
+# 「番外第1366章」这种标记词紧贴序号的写法：标记词本身也算一种左边界
+_EXTRA_MARKS = tuple(sorted(_EXTRA_UNITS))
 # 标题里的序号写法：「第X章」「卷三」「Chapter 12」
 # 「第一部分」是章节内部的段落小标题（常见于作者感言），不是「第一部」，排除掉。
 _CHAP_NO_RE = re.compile(
@@ -2488,12 +2495,6 @@ def chapter_number_spans(title):
     if not s:
         return []
     head = s[:40]                            # 只扫标题前 40 字，别把正文数字当序号
-    m = _EXTRA_NO_RE.search(head)            # 「番外一」「后记一」：自己的号，优先认
-    if m and (m.start() == 0 or head[m.start() - 1] in _SEP_CHARS):
-        v = cn_to_int(m.group("n"))
-        if v is not None:
-            # 单位字用标记词本身：番外/后记各成一条
-            return [(m.start(), m.end(), v, m.group("u"))]
     cands = []
     for m in _CHAP_NO_RE.finditer(head):
         if m.group("u1"):
@@ -2506,8 +2507,10 @@ def chapter_number_spans(title):
             cands.append((m.start(), m.end(), v, u))
     out, last = [], -1
     for i, (st, en, v, u) in enumerate(cands):
-        # 左边：标题开头、分隔符之后，或紧接上一个序号
-        if not (st == 0 or st == last or head[st - 1] in _SEP_CHARS):
+        # 左边：标题开头、分隔符之后、紧接上一个序号，或紧跟番外标记词
+        # （「番外第1366章」这种标记词贴着序号的写法）
+        if not (st == 0 or st == last or head[st - 1] in _SEP_CHARS
+                or head[:st].endswith(_EXTRA_MARKS)):
             continue                         # 夹在文字里，不是序号
         # 右边：都要以分隔符/结尾收束，或紧接下一个序号，否则
         # 「第二百四十五章 第二部科幻片」里的“第二部”会被当成上级层。
@@ -2518,12 +2521,23 @@ def chapter_number_spans(title):
             continue
         out.append((st, en, v, u))
         last = en
-    if not out:                              # 「12、」「十二、」这类没有量词的写法
-        m = _LEAD_NO_RE.match(head)
-        if m:
-            v = cn_to_int(m.group("n"))
-            if v is not None:
-                out.append((m.start(), m.end(), v, "章"))
+    if out:
+        # 有「第X章/卷N/Chapter N」这类真序号：它就是这一行的章号，番外标记只是
+        # 附带的说明（「第1366章 番外一」→ 1366，不再把「番外一」的 1 当序号）。
+        # 番外标记在序号前面（「番外一 第1366章」）同样按 1366 处理。
+        return out
+    # 没有任何真序号，才退回认番外自带的号（「番外一」「后记二」）：单位字用标记
+    # 词本身，番外/后记各成一条，供番外组自己校验。
+    m = _EXTRA_NO_RE.search(head)
+    if m and (m.start() == 0 or head[m.start() - 1] in _SEP_CHARS):
+        v = cn_to_int(m.group("n"))
+        if v is not None:
+            return [(m.start(), m.end(), v, m.group("u"))]
+    m = _LEAD_NO_RE.match(head)              # 「12、」「十二、」这类没有量词的写法
+    if m:
+        v = cn_to_int(m.group("n"))
+        if v is not None:
+            out.append((m.start(), m.end(), v, "章"))
     return out
 
 
@@ -2556,9 +2570,26 @@ def split_title_levels(title):
     return segs or [s]
 
 
+def has_chap_number(title):
+    """标题里是否有「第X章/卷N/Chapter N」这类真正的章节序号。
+
+    番外自带的号（「番外一」解析出的单位字是标记词本身）不算：它只说明这一行
+    是番外，不说明它在正文序列里的位置。
+    """
+    return any(u not in _EXTRA_UNITS for _v, u in parse_chap_numbers(title))
+
+
 def is_extra_title(title):
-    """番外 / 外传 / 特别篇：单独成组，不参与正文序号校验。"""
-    return bool(CHAPTER_EXTRA_RE.search(title or ""))
+    """独立的番外 / 外传 / 特别篇：单独成组，不参与正文序号校验。
+
+    带章节序号的番外（「第1366章 番外一」「番外二 第1367章」）不算 —— 番外标记
+    只是说明，这一行照章节树归位，章号取「第1366章」，与正文一起排序/去重。
+    只有既带番外标记、又没有任何章节序号的标题（「番外一 小剧场」「后记终」）
+    才进番外数组。
+    """
+    if not CHAPTER_EXTRA_RE.search(title or ""):
+        return False
+    return not has_chap_number(title)
 
 
 class _Lv(object):
@@ -2614,7 +2645,8 @@ def _infer_and_check(items, marks, holes, L, skip=(), expect=None):
 
     items: [(章序, [(值, 单位字)])]，按文档顺序；toks 为空表示序号提取失败。
     marks: {章序: 文案}，只写异常章。
-    holes: 番外占掉的正文号（正文因此出现空洞时不算缺章）。
+    holes: 被降级的号（不再算层级/子章节的章号）：正文因此出现空洞时不算缺章。
+           只有独立番外会自带号，它们不进正文组，所以这里不预置番外的号。
     skip: 不参与校验的章序（「开篇」「全文」这类占位标题）。
     expect: {章序: 推算章号}，组内连上一章都找不到时用它兜底（番外组常用）。
     返回 (树层级数, {章序: 层级}, 真挂着子章节的章序集合)。
@@ -2928,7 +2960,7 @@ def _infer_and_check(items, marks, holes, L, skip=(), expect=None):
                 continue
             if cv > pv + 1:
                 if all(x in holes for x in range(pv + 1, cv)):
-                    continue                # 缺的那些号其实是番外，不算缺章
+                    continue                # 缺的那些号被降级章占了，不算缺章
                 lo, hi = pv + 1, cv - 1
                 marks[cur["ch"]] = (L["gap2"] if hi > lo else L["gap"]).format(lo, hi)
             else:
@@ -2972,7 +3004,9 @@ def check_chapters(titles, lang="zh"):
 
     titles 是 split_chapters 的标题列表（顺序即章序，从 1 开始）。
     marks: {章序: 异常文案}，只含异常章；没有 key 的章在校验栏显示「正常」。
-    番外类章节单独成组计算，不占正文的章序号；带上序号的番外同样会被校验。
+    带序号的番外（「第1366章 番外一」）按普通章节进章节树，与正文一起连号；
+    只有不带序号的独立番外（「番外一 小剧场」「后记终」）单独成组计算，不占
+    正文的章序号。
     levels 是章节树的层级数（1 = 只有「章」一层），tree 是树里的章节数；
     lv 只收录**非最里层**的章：{章序: 层级}，界面拿它在校验栏标「第N级」；
     depths 收录全部章节的层级，供「导出章节树」按缩进排版。
@@ -2983,7 +3017,7 @@ def check_chapters(titles, lang="zh"):
         return {"total": len(titles), "marks": {}, "bad": 0, "ok": L["ok"],
                 "summary": L["ok"], "tree": len(titles), "levels": 1,
                 "lv": {}, "depths": {}}
-    main, extra, holes, skip, toks_of = [], [], set(), set(), {}
+    main, extra, skip, toks_of = [], [], set(), {}
     for i, t in enumerate(titles, 1):
         st = (t or "").strip()
         if st in CHAPTER_HOLD_TITLES or _PART_HEAD_RE.match(st):
@@ -2996,16 +3030,16 @@ def check_chapters(titles, lang="zh"):
         toks = parse_chap_numbers(t)
         toks_of[i] = toks
         if is_extra_title(t):
+            # 独立番外：不占正文的号，也就不该给正文补「缺章」的洞
             extra.append((i, toks))
-            if toks:
-                holes.add(toks[-1][0])      # 番外占掉的号：正文出现空洞时不报缺章
         else:
             main.append((i, toks))
-    # 全书文档顺序上的「推算章号」：某章抽不到序号时按前一章 +1 顶上。番外自成
-    # 一组、组内没有上一章，全靠这张表兜底（组内的推算优先，见 _infer_and_check）。
+    # 全书文档顺序上的「推算章号」：某章抽不到序号时按前一章 +1 顶上。独立番外
+    # 不在正文序列里，跳过不算（番外组另有兜底，见 _infer_and_check）。
     expect, last_no, run = {}, None, 0
+    extra_rows = {i for i, _toks in extra}
     for i in range(1, len(titles) + 1):
-        if i in skip:
+        if i in skip or i in extra_rows:
             continue
         toks = toks_of.get(i) or []
         if toks:
@@ -3016,7 +3050,7 @@ def check_chapters(titles, lang="zh"):
     marks = {}
     # 番外/后记里没带号的那几章（「后记终」之类）本来就不在正文序列里，不报 fail
     extra_skip = {i for i, toks in extra if not toks}
-    lv_main, dep_main, kid_main = _infer_and_check(main, marks, holes, L, skip, expect)
+    lv_main, dep_main, kid_main = _infer_and_check(main, marks, set(), L, skip, expect)
     lv_extra, dep_extra, kid_extra = _infer_and_check(extra, marks, set(), L,
                                                       extra_skip, expect)
     # 最里层不标层级；也只有真挂着子章节的「卷/部」才标，普通章不标
