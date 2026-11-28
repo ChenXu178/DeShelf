@@ -34,7 +34,9 @@ a = Analysis(
     pathex=[],
     binaries=[],
     # 版面主题是纯数据：打包进 EXE；用户也可在 EXE 同级放 styles 覆盖
-    datas=[('styles', 'styles')],
+    # 应用图标：EXE 的文件图标用下面 EXE(icon=...) 那份，这份是给运行时
+    # （root.iconbitmap）取用的副本，源码运行时则直接读 assets 里的原件
+    datas=[('styles', 'styles'), ('assets/deshelf.ico', 'assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -82,4 +84,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    # assets/deshelf.ico 由 tools/make_icon.py 生成（24 网格、7 帧，16~256）
+    icon='assets/deshelf.ico',
 )
