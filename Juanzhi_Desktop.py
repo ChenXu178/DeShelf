@@ -437,7 +437,8 @@ TEXTS = {
         "b_try_all": "试分全部选中",
         "lab_chap_pick": "试分书籍：",
         "chap_pick_hint": "选单本试分；「试分全部选中」处理①书库勾选的全部书",
-        "chap_hint": "内置可识别：第1章 / 第一百二十三章 / 卷三 / Chapter 5 / 序章 / 楔子 / 番外 / 后记；"
+        "chap_hint": "内置可识别：第1章 / 第一百二十三章 / 第四八二章（逐位写法）/ 卷三 / "
+                     "Chapter 5 / 序章 / 楔子 / 番外 / 后记；"
                      "填写自定义正则后将只使用自定义规则。不会写？点右边「常用写法」挑一条。",
         # 「常用写法」窗口
         "re_help": "常用写法",
@@ -641,6 +642,7 @@ TEXTS = {
         "log_chap_per_book": "[{0}/{1}]《{2}》切出 {3} 章，正文 {4} 字",
         "log_chap_book_fail": "[{0}/{1}]《{2}》试分失败：{3}",
         "log_chap_done": "批量试分完成：{0} 本成功 · {1} 本异常 · 共 {2} 章",
+        "log_chap_jump_stop": "已停止批量试分，转到《{0}》单本试分",
         "book_re": "本书规则", "book_re_clr": "改用全局",
         "book_re_on": "✔ 本书用专用规则", "book_re_hint": "留空 = 用上面的全局正则",
         # 对话框
@@ -744,9 +746,9 @@ TEXTS = {
         "b_try_all": "Try Split (all selected)",
         "lab_chap_pick": "Book to split:",
         "chap_pick_hint": "Pick a book here; \"Try Split (all selected)\" acts on every book ticked in ①Library",
-        "chap_hint": "Built-in patterns match 第1章 / 第一百二十三章 / 卷三 / Chapter 5 / "
-                     "序章 / 楔子 / 番外 / 后记; a custom regex replaces the built-ins. "
-                     "Need help? Press “Templates”.",
+        "chap_hint": "Built-in patterns match 第1章 / 第一百二十三章 / 第四八二章 (digit-by-digit) / "
+                     "卷三 / Chapter 5 / 序章 / 楔子 / 番外 / 后记; a custom regex replaces the "
+                     "built-ins. Need help? Press “Templates”.",
         "re_help": "Templates",
         "re_help_title": "Custom chapter regex · templates",
         "re_help_intro": (
@@ -833,6 +835,7 @@ TEXTS = {
         "log_chap_per_book": "[{0}/{1}] {2}: {3} chapters, {4} chars",
         "log_chap_book_fail": "[{0}/{1}] {2} failed: {3}",
         "log_chap_done": "Batch split done: {0} books ok · {1} failed · {2} chapters in total",
+        "log_chap_jump_stop": "Batch split stopped \u2014 opening \u201c{0}\u201d",
         "book_re": "This book", "book_re_clr": "Use global",
         "book_re_on": "✔ Own rule for this book", "book_re_hint": "Empty = use the global regex above",
         "grp_where": "Where Cleaned Text Goes",
@@ -3840,6 +3843,8 @@ class App:
         bar = ttk.Frame(f)
         bar.pack(fill="x", padx=px(8), pady=(0, px(6)))
         self._chap_bad_last = ""   # 上次跳到的异常行：再点一次就从它往后找
+        self._pending_chap_jump = None  # 批量试分途中双击的书：停稳后再切单本
+        self._chap_running = False      # 「试分全部选中」的后台线程是否在跑
         # 按钮先 pack 到右侧：窄窗口时挤掉的是左侧提示文字的尾巴，不是按钮
         self.btn_chap_jump = ttk.Button(bar, text=S["b_chap_jump"],
                                         style="Soft.TButton", state="disabled",
@@ -4843,6 +4848,7 @@ class App:
         S = self.S
         kind = payload[0]
         self.set_busy(False)
+        self._chap_running = False      # 批量试分线程已收尾
         self.prog_var.set(0)
         if kind == "scan":
             _s, root, got, total = payload
@@ -4880,6 +4886,12 @@ class App:
         # 后台线程只改书籍字典（分章规则 / 删章记录），落盘统一回主线程做
         if self._idx_dirty:
             self._save_books_index()
+        # 批量试分途中双击了某本已处理完的书：任务停稳、队列里的行都回填完之后，
+        # 再切到那本书的单本试分（见 on_chap_double）
+        pend = getattr(self, "_pending_chap_jump", None)
+        if pend is not None:
+            self._pending_chap_jump = None
+            self._chap_jump_to(pend)
 
     # ------------------------------------------------------------ 预览
     def first_selected(self):
@@ -5519,6 +5531,7 @@ class App:
 
     def on_chap_double(self, evt=None):
         """双击一行：批量列表 → 切到这本书的单本试分；单本列表 → 看这一章正文。"""
+        S = self.S
         iid = ""
         if evt is not None:
             iid = self.tv_chap.identify_row(evt.y)
@@ -5538,7 +5551,22 @@ class App:
         b = (getattr(self, "_chap_rows", None) or {}).get(iid)
         if not b:
             return
-        # 下拉框同步成这本书，再按单本流程试分（直接传书对象，避免同名书串台）
+        if self.busy:
+            if not getattr(self, "_chap_running", False):
+                return          # 跑的是导出/清洗等别的任务：等它跑完再双击
+            # 批量试分还没跑完：先停下（后台线程按 cancel 收尾），等 on_done 把任务
+            # 彻底停稳、队列里剩下的行都回填完之后，再切到单本试分 —— 否则边跑边
+            # 换表，批量结果会继续插进单本列表里。
+            self._pending_chap_jump = b
+            self.cancel = True
+            self.status_var.set(S["stopping"])
+            self.log(S["log_chap_jump_stop"].format(
+                b["title"] or os.path.splitext(b["name"])[0]))
+            return
+        self._chap_jump_to(b)
+
+    def _chap_jump_to(self, b):
+        """切到这本书的单本试分：下拉框同步 + 按单本流程切章（传书对象，防串台）。"""
         self.chap_pick_text.set(b["title"] or os.path.splitext(b["name"])[0])
         self.sync_book_re()
         self.preview_chap(b)
@@ -5888,7 +5916,9 @@ class App:
         for i in self.tv_chap.get_children():
             self.tv_chap.delete(i)
         self._chap_rows = {}  # 行 → 书：双击回填单本试分用
+        self._pending_chap_jump = None   # 新一轮批量试分：清掉上一轮的待跳转
         self.sync_chap_jump()  # 表已清空：先置灰，跑完再按异常行恢复（见 set_busy）
+        self._chap_running = True        # 供双击判断「是不是批量试分在跑」
         self.set_busy(True)
         self.cancel = False
         self.status_var.set(S["prog_chap"].format(0, len(sel), sel[0]["title"]))
@@ -6252,7 +6282,7 @@ def _set_app_icon(root):
     这里显式设一次（default= 一并管到后续弹出的 Toplevel）。.ico 是 Windows
     专有格式，换平台会抛 TclError，忽略即可。
     """
-    path = os.path.join(jzcore.app_root(), "assets", "icon", "deshelf.ico")
+    path = os.path.join(jzcore.app_root(), "assets", "deshelf.ico")
     if not os.path.isfile(path):
         return
     try:

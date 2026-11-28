@@ -252,6 +252,13 @@ check("中文数字 一百零三", jzcore.cn_to_int("一百零三"), 103)
 check("中文数字 十一", jzcore.cn_to_int("十一"), 11)
 check("全角数字 ３１", jzcore.cn_to_int("３１"), 31)
 check("认不出的数字", jzcore.cn_to_int("第"), None)
+check("逐位拼接 四八二", jzcore.cn_to_int("四八二"), 482)
+check("常规读法 四百八十二", jzcore.cn_to_int("四百八十二"), 482)
+check("逐位拼接 一〇二", jzcore.cn_to_int("一〇二"), 102)
+check("逐位拼接 二〇二四", jzcore.cn_to_int("二〇二四"), 2024)
+check("逐位拼接 混写 4八2", jzcore.cn_to_int("4八2"), 482)
+check("逐位拼接 前导零", jzcore.cn_to_int("〇〇一"), 1)
+check("逐位写法进标题", jzcore.parse_chap_numbers("第四八二章 骤雨初歇，怒拳"), [(482, "章")])
 check("一行三级", jzcore.parse_chap_numbers("第一部 第二卷 第三十一章"),
       [(1, "部"), (2, "卷"), (31, "章")])
 check("标题夹带上级不算层级", jzcore.parse_chap_numbers("第三十章 他还会有第二部电影吗？"),
@@ -297,9 +304,10 @@ r = cks(["第1章 a", "第2章 b", "第3章 c", "第2章 d", "第4章 e"])
 check("隔远重号 文案", r["marks"].get(4), "章节重复（第2章）")
 check("隔远重号 后续章正常", 5 in r["marks"], False)
 
-# 第七八零八章 → 8：号写错，只报这一章，下一章按上一个好号算缺 708
+# 第七八零八章 → 7808（逐位读法照字面读）：号写错，只报这一章，
+# 下一章按上一个好号算缺 708
 r = cks(["第705章 a", "第706章 b", "第707章 c", "第七八零八章 d", "第709章 e"])
-check("章号写错 文案", r["marks"].get(4), "章节号错误（第8章）")
+check("章号写错 文案", r["marks"].get(4), "章节号错误（第7808章）")
 check("章号写错不连累下一章", r["marks"].get(5), "第708章缺失/顺序错误")
 
 r = cks(["第1章 a", "第2章 b", "第30章 c", "第1章 d"])
@@ -356,6 +364,57 @@ check("独立番外仍计入树", r["tree"], 3)
 r = cks(["第1章 a", "第2章 b", "番外 12", "第4章 d"])
 check("独立番外的号不占正文空洞", r["marks"].get(4), "第3章缺失/顺序错误")
 
+# 「番外」父节点：其后编号从 1 重新起算的章节挂到它下面，不再报顺序错误
+r = cks(["第1365章 a", "第1366章 b", "番外", "第一章 长生之谜", "第二章 于我百千万次时"])
+check("番外父节点 无异常", r["bad"], 0)
+check("番外父节点 层级", r["levels"], 2)
+check("番外父节点 标层级", r["lv"].get(3), 1)
+check("番外子章节缩进一级", (r["depths"].get(4), r["depths"].get(5)), (2, 2))
+
+r = cks(["第1365章 a", "第1366章 番外一", "第一章 a", "第二章 b"])
+check("带号番外当父节点", (r["bad"], r["levels"], r["lv"].get(2)), (0, 2, 1))
+
+r = cks(["第1365章 a", "番外", "第一章 a", "第二章 b", "第1366章 c"])
+check("番外段落结束回正文", (r["bad"], r["levels"]), (0, 2))
+check("回正文后不再缩进", r["depths"].get(5), 1)
+
+r = cks(["第1365章 a", "番外", "第一章 a", "第三章 c"])
+check("番外内部缺章照报", r["marks"].get(4), "第2章缺失/顺序错误")
+
+r = cks(["第一卷", "第1章 a", "第2章 b", "番外", "第一章 c"])
+check("卷内番外跟随该级", (r["lv"].get(4), r["depths"].get(5)), (2, 3))
+
+r = cks(["番外", "第一章 a", "第二章 b"])
+check("全书只有番外", (r["bad"], r["levels"]), (0, 2))
+
+# 作者感言类条目：与正文无关，抽不到序号也不报 fail、不打乱连号
+r = cks(["第1章 a", "第2章 b", "完本感言"])
+check("完本感言不报 fail", r["bad"], 0)
+check("完本感言仍进树", r["tree"], 3)
+
+r = cks(["第1章 a", "完本感言", "第2章 b"])
+check("完本感言不打断连号", r["bad"], 0)
+
+r = cks(["第1章 a", "上架感言", "请假条", "第2章 b"])
+check("感言/请假条一并豁免", r["bad"], 0)
+
+r = cks(["第1章 a", "第2章 b", "完本感言", "番外", "第一章 c"])
+check("感言不影响番外父节点", (r["bad"], r["depths"].get(5)), (0, 2))
+
+r = cks(["第1章 a", "第3章 完本感言"])
+check("带号的感言仍按章节校验", r["marks"].get(2), "第2章缺失/顺序错误")
+
+# 逐位数字章节号：与常规读法/阿拉伯数字等价，连号与去重都按同一个值算
+r = cks(["第四八一章 a", "第四八二章 b"])
+check("逐位章节号连号", r["bad"], 0)
+check("逐位章节号取 482", r["depths"].get(2), 1)
+
+r = cks(["第四百八十一章 a", "第四八二章 b"])
+check("两种读法混用也连号", r["bad"], 0)
+
+r = cks(["第四八二章 a", "第482章 b"])
+check("逐位与阿拉伯数字视为同号", r["marks"].get(2), "章节重复（第482章）")
+
 # 倒金字塔兜底：105 章里夹一个「第50章 第1节」，节被当子章节 → 该章 fail，树退回 1 级
 r = cks(["第%d章 t" % i for i in range(1, 101)][:49] + ["第50章 第1节 小节"]
         + ["第%d章 t" % i for i in range(51, 101)])
@@ -378,6 +437,16 @@ check("英文导出标题", rep_en.splitlines()[0], "Chapter tree export")
 check("英文各级统计", "Chapters per level:" in rep_en and "Level 1:" in rep_en, True)
 check("英文无序号", "[0] 开篇  ← no number | OK" in rep_en, True)
 
+# 番外父节点在导出文本里也缩进：父行顶格、子章节缩进一级
+rep_extra = jzcore.chapter_tree_report(
+    ["第1366章 番外一", "第一章 长生之谜", "第二章 于我百千万次时"])
+check("导出番外父节点顶格", "\n[1] 第1366章 番外一  ← 1366章 | 第1级 正常" in rep_extra, True)
+check("导出番外子章节缩进",
+      "\n    [2] 第一章 长生之谜  ← 1章 | 正常" in rep_extra, True)
+check("导出里完本感言显示正常",
+      "\n[0] 完本感言  ← 无序号 | 正常"
+      in jzcore.chapter_tree_report(["第1章 a", "完本感言"]), True)
+
 print("== 12b. EPUB 目录树（nav / NCX 嵌套）==")
 multi = jzcore.split_chapters(
     "第一部 甲 第一卷 乙 第1章 丙\n正文。\n第2章 丁\n正文。\n"
@@ -392,6 +461,9 @@ check("第二卷也挂着章", [n["title"] for n in nodes[0]["kids"][1]["kids"]]
       ["第1章 己"])
 check("节点指回章节页", nodes[0]["kids"][0]["kids"][1]["page"], 4)
 check("扁平书只有一层", len(jzcore.chapter_toc_nodes(["第1章 a", "第2章 b"])[0]["kids"]), 0)
+nodes = jzcore.chapter_toc_nodes(["第1366章 番外一", "第一章 长生之谜", "第二章 于我百千万次时"])
+check("目录里番外当父节点",
+      [n["title"] for n in nodes[0]["kids"]], ["第一章 长生之谜", "第二章 于我百千万次时"])
 
 print()
 print("失败项：%d" % len(fails))

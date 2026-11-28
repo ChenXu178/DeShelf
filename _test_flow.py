@@ -329,6 +329,38 @@ check("双击后下拉框切到该书", app.chap_pick_text.get(), tree_info["tit
 check("双击后列表变成章节明细", len(app.tv_chap.get_children()), 10)
 check("双击后表头恢复章节标题", app.tv_chap.heading("title", "text"), TEXTS["zh"]["col_chap_title"])
 
+print("\n== 场景6：批量试分没跑完时双击已处理的行 → 先停再跳 ==")
+# 重铺一遍批量结果，再把状态摆成「后台任务还在跑」
+app._chap_cols(True)
+for i in app.tv_chap.get_children():
+    app.tv_chap.delete(i)
+app._chap_rows = {}
+app._pending_chap_jump = None
+app.chap_worker(app.books, "", app.active_rules())
+app.poll()
+rows = app.tv_chap.get_children()
+check("重铺批量行", len(rows), 2)
+
+app.set_busy(True)          # 模拟「试分全部选中」的线程仍在进行
+app._chap_running = True
+app.cancel = False
+app.tv_chap.selection_set(rows[1])
+app.on_chap_double()        # 没有坐标时按选中行走
+root.update()
+app.poll()                  # 日志走队列，poll 一次才落到日志框里
+root.update()
+check("双击先请求停止", app.cancel, True)
+check("任务没停稳前不换表", app._chap_batch, True)
+check("待跳转的书已记下", app._pending_chap_jump is app.books[1], True)
+check("日志说明先停再跳", "已停止批量试分" in app.logbox.get("1.0", "end"), True)
+
+app.on_done(("chap", 2, 20, 0, True, 1))   # 后台任务收尾（停止后照常回调）
+root.update()
+check("停稳后待跳转已消费", app._pending_chap_jump, None)
+check("停稳后切到单本模式", app._chap_batch, False)
+check("停稳后跳转到该书", app._chap_view_path, app.books[1]["path"])
+check("停稳后列表是该书章节", len(app.tv_chap.get_children()), 3)
+
 print("\n失败项：%d" % len(fails))
 for f in fails:
     print("  -", f)

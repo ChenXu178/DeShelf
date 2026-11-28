@@ -2379,6 +2379,9 @@ def _locate_line(rec, lines):
 # 番外/外传/后记：名字里带这些词、**且标题里没有章节序号**的才算独立番外，单独
 # 成数组（「番外一 小剧场」「后记终」）；带序号的（「第1366章 番外一」）按普通
 # 章节进章节树，章号取「第1366章」，判定见 is_extra_title。
+# 带这些词的行还可能是**父节点**：紧随其后的章节若编号从 0/1 重新起算，说明是
+# 番外自己数的一组内容，要挂到它下面（「番外」→「第一章 …」→「第二章 …」），
+# 判定与边界见 _find_extra_sections。
 CHAPTER_EXTRA_RE = re.compile(r"番外|外传|外傳|特别篇|特別篇|后记|後記")
 
 _CK_LABEL = {
@@ -2402,6 +2405,11 @@ _CK_LABEL = {
 
 # split_chapters 造出来的占位标题：不提取序号，也不算 fail
 CHAPTER_HOLD_TITLES = ("开篇", "全文")
+# 作者的话 / 完本感言 / 上架感言 / 请假条 ……：作者写在与正文无关的条目，本来
+# 就没有章号，抽不到序号不算错，也不该打断前后章节的连号判断。
+# 只对**抽不到序号**的行生效：真写了「第100章 感言」的仍按普通章节校验。
+_NOTE_HEAD_RE = re.compile(
+    r"感言|作者的话|作者有话|请假条|请假说明|更新说明|完本说明|写在最后")
 
 _CN_DIGIT = {"〇": 0, "零": 0, "○": 0, "一": 1, "二": 2, "两": 2, "兩": 2,
              "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
@@ -2415,8 +2423,12 @@ _NUM_CHARS = "0-9０-９〇零○一二三四五六七八九十百千万亿两�
 def cn_to_int(s):
     """中文 / 全角 / 阿拉伯混写的数字串 → int；认不出返回 None。
 
-    支持 〇零○、两、十百千万亿，以及「十」开头的省略写法（十一 = 11、
-    两百五十一 = 251、一百零三 = 103）。
+    中文数字串有两种读法，按**有没有位权字**（十 百 千 万 亿）区分：
+    · 有位权字 → 常规数值读法，按位权逐级累加：四百八十二 = 482、两百五十一 = 251、
+      一百零三 = 103，并支持「十」开头的省略写法（十一 = 11、十 = 10）；
+    · 没有位权字 → 逐位拼接读法，每个数字占一个十进制位：四八二 = 482、
+      一〇二 = 102、二〇二四 = 2024；单个字仍等于它本身（一 = 1、〇 = 0）。
+    纯阿拉伯数字（含全角）按整数直接解析。返回的是十进制整数，供章节号比较/排序用。
     """
     s = (s or "").strip()
     if not s:
@@ -2424,6 +2436,18 @@ def cn_to_int(s):
     t = "".join(chr(ord(c) - 0xFEE0) if 0xFF10 <= ord(c) <= 0xFF19 else c for c in s)
     if t.isdigit():
         return int(t)
+    if not any(ch in _CN_UNIT for ch in s):
+        # 没有「十百千万亿」：逐位拼接（「四八二」= 482）。原来逐字覆盖的读法只会
+        # 留下最后一位（读成 2），而网文里「第X章」用逐位写法很常见，必须按位拼。
+        digits = []
+        for ch in s:
+            if ch in _CN_DIGIT:
+                digits.append(str(_CN_DIGIT[ch]))
+            elif "0" <= ch <= "9":
+                digits.append(ch)
+            else:
+                return None             # 混着别的字：认不出
+        return int("".join(digits)) if digits else None
     total = section = num = 0
     seen = False
     for ch in s:
@@ -2998,6 +3022,83 @@ def _infer_and_check(items, marks, holes, L, skip=(), expect=None):
     return levels, depths, parents
 
 
+def _extra_child_ok(v, u, prev_v, prev_u, main_last, main_unit):
+    """番外的下一章是否仍属于这段番外：编号是不是接着番外自己数的。
+
+    main_last/main_unit 是父节点之前正文数到的最后一个号与它的量词：同量词且
+    正好 +1 就是主线回来了（番外到此为止）；号仍在主线之下则是番外自己跳号。
+    """
+    same_unit = main_unit is not None and u == main_unit
+    if same_unit and v == main_last + 1:
+        return False                    # 主线接着往下数：番外段落到此结束
+    if v in (0, 1):
+        return True                     # 又从 0/1 起算：番外内部另起一段
+    if v == prev_v + 1:
+        return True                     # 接着自己数（换量词也认：番外里可能再分卷）
+    # 番外自己跳号（中间漏了几章），而且号还在主线之下：仍算番外
+    return same_unit and u == prev_u and v < main_last
+
+
+def _find_extra_sections(titles, toks_of, skip):
+    """找出「番外」父节点，以及其后编号从 0/1 重新起算的子章节。
+
+    一本书常这样收尾：「第1366章 …」→「番外」→「第一章 长生之谜」→
+    「第二章 于我百千万次时」…。这里的「第一章」不是正文的第 1 章（正文早数到
+    1366 了），而是番外自己从 1 重数的内容，应当挂在「番外」下面，不能当成正文
+    并列章节去报「第1章顺序错误」。
+
+    判定分两步：
+    · 父节点：标题带 番外/外传/特别篇/后记 标记的那一行（带不带章节号都算，
+      「番外」「第1366章 番外一」都可以），且**紧跟着**的下一行编号从 0/1 起；
+    · 子章节：从那一行起编号接着番外自己数（+1；番外内部跳号但号仍在正文之下
+      也算），一旦编号回到主线（同量词、等于父节点前最后一个正文号 + 1）、遇到
+      另一个番外标记、或抽不到序号，就到此为止。
+
+    返回 [(父节点章序, [(子章节章序, toks), ...])]，按文档顺序。父节点仍留在原来的
+    正文/番外分组里校验，子章节由调用方单成一组（编号从 1 重排，不参与正文连号）。
+    """
+    out, n = [], len(titles)
+    main_last, main_unit = None, None    # 父节点之前正文数到的最后一个号
+    i = 1
+    while i <= n:
+        t = titles[i - 1] or ""
+        if i not in skip:
+            toks = toks_of.get(i) or []
+            anchor = bool(CHAPTER_EXTRA_RE.search(t))
+            if toks and not is_extra_title(t):
+                # 正文行、带号的番外（「第1366章 番外一」）都在主线上：更新主线号
+                main_last, main_unit = toks[-1]
+            kids = []
+            if anchor:
+                j = i + 1
+                first = toks_of.get(j) or []
+                if (j <= n and j not in skip and first
+                        and first[-1][0] in (0, 1)
+                        and not CHAPTER_EXTRA_RE.search(titles[j - 1] or "")):
+                    kids.append((j, first))
+                    prev_v, prev_u = first[-1]
+                    j += 1
+                    while j <= n and j not in skip:
+                        if CHAPTER_EXTRA_RE.search(titles[j - 1] or ""):
+                            break
+                        kt = toks_of.get(j) or []
+                        if not kt:
+                            break
+                        v, u = kt[-1]
+                        if not _extra_child_ok(v, u, prev_v, prev_u,
+                                               main_last, main_unit):
+                            break
+                        kids.append((j, kt))
+                        prev_v, prev_u = v, u
+                        j += 1
+            if kids:
+                out.append((i, kids))
+                i = j
+                continue
+        i += 1
+    return out
+
+
 def check_chapters(titles, lang="zh"):
     """校验章节序号，返回 {"total", "marks", "bad", "summary", "ok", "tree",
     "levels", "lv", "depths"}。
@@ -3007,6 +3108,10 @@ def check_chapters(titles, lang="zh"):
     带序号的番外（「第1366章 番外一」）按普通章节进章节树，与正文一起连号；
     只有不带序号的独立番外（「番外一 小剧场」「后记终」）单独成组计算，不占
     正文的章序号。
+    「番外」后面紧跟从 0/1 重新数起的章节（「番外」+「第一章 …」+「第二章 …」）
+    时，这些章挂到番外节点下面当子章节，单成一组校验，不再报「第1章顺序错误」。
+    抽不到序号的作者感言/请假条（「完本感言」「上架感言」「作者的话」）不报 fail，
+    也不参与连号与推算 —— 它们和正文无关。
     levels 是章节树的层级数（1 = 只有「章」一层），tree 是树里的章节数；
     lv 只收录**非最里层**的章：{章序: 层级}，界面拿它在校验栏标「第N级」；
     depths 收录全部章节的层级，供「导出章节树」按缩进排版。
@@ -3017,29 +3122,43 @@ def check_chapters(titles, lang="zh"):
         return {"total": len(titles), "marks": {}, "bad": 0, "ok": L["ok"],
                 "summary": L["ok"], "tree": len(titles), "levels": 1,
                 "lv": {}, "depths": {}}
-    main, extra, skip, toks_of = [], [], set(), {}
+    skip, toks_of = set(), {}
     for i, t in enumerate(titles, 1):
         st = (t or "").strip()
         if st in CHAPTER_HOLD_TITLES or _PART_HEAD_RE.match(st):
             # 「开篇」「全文」是分章占位标题、「第一部分：xxx」是章内小标题：
             # 都不提取序号，也不算 fail，且不影响前后章节的连号判断
             skip.add(i)
-            main.append((i, []))
             toks_of[i] = []
             continue
         toks = parse_chap_numbers(t)
         toks_of[i] = toks
+        if not toks and _NOTE_HEAD_RE.search(st):
+            # 「完本感言」「上架感言」「作者的话」这类与正文无关的条目：抽不到号
+            # 不算 fail，也不占号、不打断连号（写了「第100章 感言」的照旧校验）
+            skip.add(i)
+    # 「番外」父节点 + 其后编号从 0/1 重新起算的子章节：子章节从正文/番外分组里
+    # 摘出来单独成组，父节点原地保留（见 _find_extra_sections 的判定说明）
+    sections = _find_extra_sections(titles, toks_of, skip)
+    sec_rows = {j for _a, kids in sections for j, _toks in kids}
+    main, extra = [], []
+    for i, t in enumerate(titles, 1):
+        if i in sec_rows:                   # 番外的子章节：另成一组校验
+            continue
+        if i in skip:
+            main.append((i, []))
+            continue
         if is_extra_title(t):
             # 独立番外：不占正文的号，也就不该给正文补「缺章」的洞
-            extra.append((i, toks))
+            extra.append((i, toks_of[i]))
         else:
-            main.append((i, toks))
-    # 全书文档顺序上的「推算章号」：某章抽不到序号时按前一章 +1 顶上。独立番外
-    # 不在正文序列里，跳过不算（番外组另有兜底，见 _infer_and_check）。
+            main.append((i, toks_of[i]))
+    # 全书文档顺序上的「推算章号」：某章抽不到序号时按前一章 +1 顶上。独立番外与
+    # 番外的子章节都不在正文序列里，跳过不算（各自的分组另有兜底）。
     expect, last_no, run = {}, None, 0
     extra_rows = {i for i, _toks in extra}
     for i in range(1, len(titles) + 1):
-        if i in skip or i in extra_rows:
+        if i in skip or i in extra_rows or i in sec_rows:
             continue
         toks = toks_of.get(i) or []
         if toks:
@@ -3053,6 +3172,28 @@ def check_chapters(titles, lang="zh"):
     lv_main, dep_main, kid_main = _infer_and_check(main, marks, set(), L, skip, expect)
     lv_extra, dep_extra, kid_extra = _infer_and_check(extra, marks, set(), L,
                                                       extra_skip, expect)
+    # 番外段落：子章节按自己的编号从 1 重排，再整体挂到父节点下面（层级 +1）
+    dep_sec, lv_sec, lv_anchor = {}, 1, {}
+    known_dep = dict(dep_main)
+    known_dep.update(dep_extra)
+    for anchor, kids in sections:
+        lv_s, dep_s, kid_s = _infer_and_check(kids, marks, set(), L, (), None)
+        base = known_dep.get(anchor)
+        if base is None:
+            # 无号的「番外」自己没层级：跟它前面最近的一章同级（在「第一卷」里
+            # 就跟着「第一卷」的子章节同级），找不到才退回顶层
+            base = 1
+            for k in range(anchor - 1, 0, -1):
+                if k in known_dep:
+                    base = known_dep[k]
+                    break
+        for ch, d in dep_s.items():
+            dep_sec[ch] = base + d
+        for ch in kid_s:                    # 番外内部还有上级（卷/篇）：同样标层级
+            if dep_s.get(ch, 0) < lv_s:
+                lv_anchor[ch] = base + dep_s[ch]
+        lv_anchor[anchor] = base            # 父节点：现在真挂着子章节
+        lv_sec = max(lv_sec, base + lv_s)
     # 最里层不标层级；也只有真挂着子章节的「卷/部」才标，普通章不标
     lv = {}
     for ch in kid_main:
@@ -3061,12 +3202,18 @@ def check_chapters(titles, lang="zh"):
     for ch in kid_extra:
         if dep_extra.get(ch, 0) < lv_extra:
             lv[ch] = dep_extra[ch]
+    lv.update(lv_anchor)
     bad = len(marks)
     depths = dict(dep_main)
     depths.update(dep_extra)
+    depths.update(dep_sec)
+    # 无号的「番外」父节点原本没有层级记录：既然当了父节点，就补上它这一级
+    for anchor, _kids in sections:
+        depths.setdefault(anchor, lv_anchor.get(anchor) or 1)
     return {"total": len(titles), "marks": marks, "bad": bad,
             "ok": L["ok"], "summary": L["ok"] if not bad else L["sum"].format(bad),
-            "tree": len(main) + len(extra), "levels": max(lv_main, lv_extra),
+            "tree": len(main) + len(extra) + len(sec_rows),
+            "levels": max(lv_main, lv_extra, lv_sec),
             "lv": lv, "depths": depths}
 
 
@@ -3075,14 +3222,16 @@ def _report_meta(titles, depths):
 
     显示层级取这一行**最外层**序号的层级：「第二卷 绽放的生命！ 第101章 …」这种
     把卷写在章前面的行，按级首行顶格排，它下面的子章节再缩进一级。
-    序号计数只数解析出序号的章，所以「开篇」这类无序号章记 0，正文从 1 起。
+    序号计数只数解析出序号的章，所以「开篇」这类无序号章记 0，正文从 1 起；
+    无号但当了父节点的「番外」保留自己的显示层级（子章节要缩进在它下面），计数
+    仍记 0 —— 它本身没有章号。
     """
     meta, seq = [], 0
     for i, t in enumerate(titles, 1):
         toks = parse_chap_numbers(t)
         d = depths.get(i)
-        if d is None:
-            meta.append((0, 0, toks))
+        if d is None or not toks:
+            meta.append((d or 0, 0, toks))
         else:
             seq += 1
             meta.append((max(1, d - max(0, len(toks) - 1)), seq, toks))
