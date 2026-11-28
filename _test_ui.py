@@ -112,6 +112,47 @@ if cnt <= 0:
 else:
     print("  [OK]   分章列表 %d 行" % cnt)
 
+
+def uick(label, got, want):
+    ok = got == want
+    print(("  [OK]  " if ok else "  [FAIL]") + " %s -> %r" % (label, got)
+          + ("" if ok else "（期望 %r）" % (want,)))
+    if not ok:
+        fails.append(label)
+
+
+print("\n== 页3b 跳转异常位置 ==")
+jump = app.btn_chap_jump
+
+
+def _jstate():
+    return str(jump.cget("state"))
+
+
+for _iid in app.tv_chap.get_children():   # 清空表格，让初始状态与内容无关
+    app.tv_chap.delete(_iid)
+app.sync_chap_jump()
+uick("列表无异常时置灰", _jstate(), "disabled")
+# 造三个异常行（tag=bad 就是列表里「章节树异常」的唯一标记）
+fakes = [app.tv_chap.insert("", "end", tags=("bad",), values=(9001, "假异常 A", "0", "第1章缺失"))
+         for _ in range(3)]
+app.sync_chap_jump()
+uick("出现异常后可点", _jstate(), "normal")
+app.jump_chap_bad()
+uick("首次跳到第一个异常", app.tv_chap.selection(), (fakes[0],))
+app.jump_chap_bad()
+uick("再点跳到第二个异常", app.tv_chap.selection(), (fakes[1],))
+app.jump_chap_bad()
+uick("第三次跳到第三个异常", app.tv_chap.selection(), (fakes[2],))
+app.jump_chap_bad()
+uick("末尾回到第一个（循环）", app.tv_chap.selection(), (fakes[0],))
+# 清掉异常行：按钮自动置灰，游标归零（下次从头开始）
+for iid in fakes:
+    app.tv_chap.delete(iid)
+app.sync_chap_jump()
+uick("异常清完后置灰", _jstate(), "disabled")
+uick("清完后游标归零", app._chap_bad_last, "")
+
 print("\n== 页4 导出分发 ==")
 app.nb.select(app.tab_out)
 root.update()

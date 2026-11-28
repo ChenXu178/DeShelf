@@ -464,6 +464,7 @@ TEXTS = {
         "chap_tree": " · 章节树 {0} 级",
         "chap_ck_lv": "第{0}级",
         "b_chap_tree": "导出章节树",
+        "b_chap_jump": "跳转异常位置",
         "tr_book": "书籍：{0}",
         "tr_src": "源文件：{0}",
         "tr_split": "切分：{0} 章 · 正文 {1} 字 · 章节树 {2} 级",
@@ -773,6 +774,7 @@ TEXTS = {
         "chap_tree": " · {0}-level chapter tree",
         "chap_ck_lv": "Level {0}",
         "b_chap_tree": "Export tree",
+        "b_chap_jump": "Jump to issue",
         "tr_book": "Book: {0}",
         "tr_src": "Source: {0}",
         "tr_split": "Split: {0} chapters · {1} chars · chapter tree {2} level(s)",
@@ -3832,8 +3834,19 @@ class App:
         self.tv_chap.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.tv_chap.pack(side="left", fill="both", expand=True)
+        # 底栏：左边是汇总/提示文字，右边是「跳转异常位置」。列表里没有异常时置灰，
+        # 每次试分/删章重刷后由 sync_chap_jump 按实际行状态开关（见 jump_chap_bad）。
         self.chap_var = tk.StringVar(value=S["chap_res"])
-        ttk.Label(f, textvariable=self.chap_var).pack(anchor="w", padx=px(8), pady=(0, px(6)))
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", padx=px(8), pady=(0, px(6)))
+        self._chap_bad_last = ""   # 上次跳到的异常行：再点一次就从它往后找
+        # 按钮先 pack 到右侧：窄窗口时挤掉的是左侧提示文字的尾巴，不是按钮
+        self.btn_chap_jump = ttk.Button(bar, text=S["b_chap_jump"],
+                                        style="Soft.TButton", state="disabled",
+                                        command=self.jump_chap_bad)
+        self.btn_chap_jump.pack(side="right", padx=(px(8), 0))
+        ttk.Label(bar, textvariable=self.chap_var,
+                  anchor="w").pack(side="left", fill="x", expand=True)
 
     def _build_out(self):
         S = self.S
@@ -4287,6 +4300,8 @@ class App:
                   getattr(self, "btn_chap_tree", None)):
             if b is not None:
                 b.configure(state="disabled" if busy else "normal")
+        # 「跳转异常位置」跟着一起禁用；任务结束后按表里现有的异常行恢复
+        self.sync_chap_jump()
 
     def do_stop(self):
         self.cancel = True
@@ -5698,6 +5713,63 @@ class App:
         self.log("《%s》试分 %d 章%s%s" % (b["title"], len(chapters),
                                          S["chap_tree"].format(ck["levels"]),
                                          S["chap_ck_bad"].format(ck["bad"]) if ck["bad"] else ""))
+        self.sync_chap_jump()  # 表里重新有了异常行：底栏「跳转异常位置」随之开关
+
+    # ------------------------------------------------------------ 跳转异常位置
+    def _chap_bad_rows(self):
+        """列表里当前标红的行，按显示顺序：单本=校验异常章，批量=校验异常书。
+
+        红行就是「章节树异常」的唯一来源（_fill_chap_table / 批量回填都只给
+        异常行打 bad 标签），所以按钮的可用状态与它一一对应。
+        """
+        tv = getattr(self, "tv_chap", None)
+        if tv is None:
+            return []
+        out = []
+        for iid in tv.get_children():
+            tags = tv.item(iid, "tags") or ()
+            if "bad" in tags:
+                out.append(iid)
+        return out
+
+    def sync_chap_jump(self):
+        """按列表里现存的异常行刷新按钮：有异常且不在后台任务中才可点，清完自动置灰。"""
+        btn = getattr(self, "btn_chap_jump", None)
+        rows = self._chap_bad_rows()
+        on = bool(rows) and not getattr(self, "busy", False)
+        if btn is not None:
+            btn.configure(state="normal" if on else "disabled")
+        last = getattr(self, "_chap_bad_last", "")
+        if not on:
+            self._chap_bad_last = ""       # 没有异常可跳：游标归零
+        elif last and last not in rows:
+            self._chap_bad_last = ""       # 上次跳的那行已修好/被移除：下次从首个开始
+
+    def jump_chap_bad(self):
+        """滚动到下一个异常位置；到末尾后回到首个异常，可一直循环。"""
+        tv = getattr(self, "tv_chap", None)
+        if tv is None:
+            return
+        rows = self._chap_bad_rows()
+        if not rows:
+            self.sync_chap_jump()
+            return
+        last = getattr(self, "_chap_bad_last", "")
+        try:
+            i = rows.index(last) if last else -1
+        except ValueError:
+            i = -1                        # 上次那行已经不在表里：从头开始
+        iid = rows[(i + 1) % len(rows)]
+        self._chap_bad_last = iid
+        # 选中 + 聚焦：跳到哪一行一眼可见；yview(iid) 把它滚到列表顶部，
+        # 靠末尾的行由 Treeview 自动贴底（滚不过去就退回 see，至少保证可见）。
+        try:
+            tv.selection_set(iid)
+            tv.focus(iid)
+            tv.yview(iid)
+        except tk.TclError:
+            pass
+        tv.see(iid)
 
     def popup_chap(self, event):
         """分章列表右键菜单：删除选中的这一章（只作用于当前这本书）。"""
@@ -5816,6 +5888,7 @@ class App:
         for i in self.tv_chap.get_children():
             self.tv_chap.delete(i)
         self._chap_rows = {}  # 行 → 书：双击回填单本试分用
+        self.sync_chap_jump()  # 表已清空：先置灰，跑完再按异常行恢复（见 set_busy）
         self.set_busy(True)
         self.cancel = False
         self.status_var.set(S["prog_chap"].format(0, len(sel), sel[0]["title"]))
@@ -6172,9 +6245,26 @@ def _boot(root):
     _center_win(root, 1080, 760)
 
 
+def _set_app_icon(root):
+    """标题栏与任务栏图标。
+
+    EXE 的文件图标由 卷帙.spec 的 EXE(icon=...) 负责，但 Tk 窗口不会自动继承，
+    这里显式设一次（default= 一并管到后续弹出的 Toplevel）。.ico 是 Windows
+    专有格式，换平台会抛 TclError，忽略即可。
+    """
+    path = os.path.join(jzcore.app_root(), "assets", "icon", "deshelf.ico")
+    if not os.path.isfile(path):
+        return
+    try:
+        root.iconbitmap(default=path)
+    except tk.TclError:
+        pass
+
+
 def main():
     _set_dpi_aware()  # 必须在 tk.Tk() 之前：Tk 只初始化一次缩放
     root = tk.Tk()
+    _set_app_icon(root)
     # 先撤窗再建界面：Tk 在第一次空闲处理时就会把主窗映射到屏幕，而建控件的
     # 过程中本来就有 update_idletasks()（规则滚动区、主题按钮量宽等都会调），
     # 所以不撤窗的话窗口会先按窗口管理器的默认位置露一次面，再被 _center_win()
