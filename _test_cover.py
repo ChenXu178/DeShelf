@@ -3,7 +3,7 @@
 
 覆盖这一轮的改动：
   ① 插图链接粗筛：域名首页/目录页这类明显不是图的链接不联网
-  ② 插图下载进度：日志里「插图下载中 n/N」原地刷新，只占一行
+  ② 插图下载日志：每处理一条链接写一行「[n/N] ✓/✗ …」
   ③ 封面查找：书籍目录 → 导出目录，两处都有时书籍目录优先
   ④ 网络封面下载：转格式后按文件名落盘；非图片/失效返回 None
   ⑤ write_epub：封面文件名按 MIME 归一，空字节按「无封面」
@@ -18,6 +18,7 @@
 import atexit
 import http.server
 import os
+import re
 import shutil
 import socketserver
 import struct
@@ -546,10 +547,10 @@ for tag, rules in (("校验+下载合并", ["imgkeep", "imgcheck"]),
     app.poll()                      # 把队列里的日志（含进度行）刷进日志框
     root.update()
     log = app.logbox.get("1.0", "end-1c")
-    prog = [ln for ln in log.splitlines() if "插图下载中" in ln]
-    check("%s：进度只占一行" % tag, len(prog), 1)
-    truth("%s：进度走到最后一张" % tag,
-          bool(prog) and ("%d/%d" % (N_IMG, N_IMG) in prog[0]))
+    steps = [ln for ln in log.splitlines() if ("✓" in ln or "✗" in ln)]
+    check("%s：每条链接占一行" % tag, len(steps), N_IMG)
+    truth("%s：逐条写到最后一张" % tag,
+          bool(steps) and ("[%d/%d]" % (N_IMG, N_IMG)) in steps[-1])
     truth("%s：汇总行记录了保存张数" % tag, ("插图已保存 %d 张" % N_IMG) in log)
     check("%s：首页/目录没被请求" % tag,
           any(h in ("/", "/book/") for h in HITS), False)
@@ -558,6 +559,28 @@ for tag, rules in (("校验+下载合并", ["imgkeep", "imgcheck"]),
     with zipfile.ZipFile(os.path.join(out_img, "有图的书.epub")) as z:
         truth("%s：epub 里打进了插图" % tag,
               any(n.startswith("OEBPS/images/") for n in z.namelist()))
+
+# 汇总文本要追加「已下载插图的文件名 + 来源链接」（与清理明细同一份文件）
+HITS[:] = []
+out_img_sum = os.path.join(BASE, "out_img_sum")
+app.books = [img_book]
+# 用「校验 + 下载合并」这条路：图片来自 prefetch_images，走 save_images 落盘
+app.run_worker([img_book], [], "new", out_img_sum, ["imgkeep", "imgcheck"], None,
+               theme=jzcore.DEFAULT_THEME, covers=None, img_dl=True,
+               want_sum=True)
+root.update()
+app.poll()
+root.update()
+sum_img = open(os.path.join(out_img_sum, jzcore.SUMMARY_NAME),
+               encoding="utf-8").read()
+check("汇总列出插图张数", "插图：%d 张" % N_IMG in sum_img, True)
+check("汇总逐条写「文件名 ← 链接」",
+      bool(re.search(r"^\s*001\.\w+\s+←\s+%s/1\.png$" % re.escape(BASE_URL),
+                     sum_img, re.M)), True)
+check("清单条数与下载张数一致",
+      len([ln for ln in sum_img.splitlines() if "←" in ln]), N_IMG)
+check("未下载插图时不出这一段",
+      "插图：" in jzcore.summary_text([{"title": "无图", "entries": []}]), False)
 
 httpd.shutdown()
 root.destroy()

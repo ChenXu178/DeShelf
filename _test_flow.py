@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """端到端流程测试：真实调用 App.run_worker，覆盖 输出到新目录 / 原地覆盖 两种去向。"""
 import atexit
+import http.server
 import os
 import re
 import shutil
+import socketserver
 import sys
+import threading
 import time
 import zipfile
 
@@ -374,6 +377,99 @@ check("停稳后待跳转已消费", app._pending_chap_jump, None)
 check("停稳后切到单本模式", app._chap_batch, False)
 check("停稳后跳转到该书", app._chap_view_path, app.books[1]["path"])
 check("停稳后列表是该书章节", len(app.tv_chap.get_children()), 3)
+
+print("\n== 场景7：汇总追加「已下载插图 = 文件名 + 链接」 ==")
+SRV = os.path.join(BASE, "srv")
+os.makedirs(SRV)
+# 用现成的主题预览图当图源：不依赖 Pillow，真实走一遍下载 + 落盘
+shutil.copy(os.path.join(HERE, "styles", "01-minimal.png"),
+            os.path.join(SRV, "p1.png"))
+
+
+HITS = []       # 记录本机服务收到的请求，用来证明「校验过的链接清洗时不再请求」
+
+
+class _Quiet(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=SRV, **kw)
+
+    def do_GET(self):
+        HITS.append(self.path)
+        return super().do_GET()
+
+    def do_HEAD(self):
+        HITS.append(self.path)
+        return super().do_HEAD()
+
+    def log_message(self, *a):
+        pass
+
+
+httpd = socketserver.TCPServer(("127.0.0.1", 0), _Quiet)
+IMG_URL = "http://127.0.0.1:%d/p1.png" % httpd.server_address[1]
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+p_img = os.path.join(SRC, "图册.txt")
+with open(p_img, "w", encoding="utf-8") as f:
+    f.write("图册\n作者：甲\n\n第1章 有图\n　　正文。\n图片：%s\n" % IMG_URL)
+img_book = jzcore.scan_file(p_img)
+img_book["rel"] = "图册.txt"
+OUT_IMG = os.path.join(BASE, "out_img")
+app.cancel = False          # 上一场景试过「停止」，这里要清掉再跑
+app.run_worker([img_book], [], "new", OUT_IMG, ["imgkeep"], None,
+               theme=jzcore.DEFAULT_THEME, covers=None, img_dl=True,
+               want_sum=True)
+root.update()
+app.poll()
+root.update()
+img_sum = open(os.path.join(OUT_IMG, jzcore.SUMMARY_NAME), encoding="utf-8").read()
+check("汇总列出插图张数", "插图：1 张" in img_sum, True)
+check("汇总写「文件名 ← 链接」",
+      bool(re.search(r"^\s*001\.\w+\s+←\s+%s$" % re.escape(IMG_URL),
+                     img_sum, re.M)), True)
+check("插图文件确实落盘",
+      os.path.isfile(os.path.join(OUT_IMG, jzcore.IMG_DIRNAME, "图册", "001.png")), True)
+check("没下载插图时不出这一段",
+      "插图：" in jzcore.summary_text([{"title": "无图", "entries": []}]), False)
+img_log = app.logbox.get("1.0", "end-1c")
+check("下载日志有逐条处理的开始行",
+      "插图：共 1 条候选链接，开始逐条处理" in img_log, True)
+check("下载日志逐条写文件名/类型/链接",
+      bool(re.search(r"\[1/1\] ✓ 已保存 001\.png · image/png · %s"
+                     % re.escape(IMG_URL), img_log)), True)
+
+print("\n== 场景8：预览效果里的插图链接校验走子线程、逐条进日志 ==")
+img_book["sel"] = True
+app.books = [img_book]
+app.rule_vars["imgkeep"].set(True)
+app.rule_vars["imgcheck"].set(True)
+app.logbox.delete("1.0", "end")
+app.cancel = False
+HITS[:] = []
+t0 = time.time()
+app.preview_clean()
+check("预览立刻返回（不阻塞主线程）", app.busy, True)   # 置忙说明任务进了后台
+deadline = time.time() + 30
+while time.time() < deadline and app.busy:
+    root.update()
+    time.sleep(0.02)
+root.update()
+app.poll()
+root.update()
+pv_log = app.logbox.get("1.0", "end-1c")
+print("  预览耗时 %.1f s" % (time.time() - t0))
+check("预览收尾后解除置忙", app.busy, False)
+check("日志有校验开始行", "插图链接校验：开始" in pv_log, True)
+check("日志逐条写校验结果（序号/结论/类型/网址）",
+      bool(re.search(r"\[1/1\] ✓ 图片 · image/\w+ · %s" % re.escape(IMG_URL),
+                     pv_log)), True)
+check("日志有校验完成统计", "插图链接校验完成：1 条中 1 条是图片" in pv_log, True)
+check("校验过的链接清洗时不再请求", len([h for h in HITS if h == "/p1.png"]), 1)
+check("预览左右两栏都填上了",
+      bool(app.txt_before.get("1.0", "end-1c"))
+      and bool(app.txt_after.get("1.0", "end-1c")), True)
+
+httpd.shutdown()
 
 print("\n失败项：%d" % len(fails))
 for f in fails:

@@ -84,8 +84,20 @@ root.update()
 check("规则容器", app.tab_clean, 500, 200)
 check("清洗前文本框", app.txt_before, 200, 80)
 check("清洗后文本框", app.txt_after, 200, 80)
+# 预览已经改成后台线程（含插图校验联网），这里等它跑完再读两栏
 app.preview_clean()
+_pv_state = str(app.btn_preview.cget("state"))   # 刚点下：任务在后台，按钮已置灰
+_pv_deadline = time.time() + 20
+while time.time() < _pv_deadline and app.busy:
+    root.update()
+    time.sleep(0.02)
 root.update()
+_pv_after = str(app.btn_preview.cget("state"))
+if _pv_state != "disabled" or _pv_after != "normal":
+    fails.append("预览按钮忙闲状态")
+    print("  [FAIL] 预览按钮忙闲状态 %r -> %r" % (_pv_state, _pv_after))
+else:
+    print("  [OK]   预览按钮忙闲状态 disabled -> normal")
 before = app.txt_before.get("1.0", "end-1c")
 after = app.txt_after.get("1.0", "end-1c")
 print("  预览对比：%r" % app.cmp_var.get())
@@ -274,6 +286,34 @@ ok = app.cb_name.get() == "《book》·author" and app.name_labels[-1] == "《bo
 print(("  [OK]  " if ok else "  [FAIL]") + " 自定义格式显示在下拉框 -> %r" % app.cb_name.get())
 if not ok:
     fails.append("自定义格式显示")
+
+print("\n== 页4b 下载插图链接联动 ==")
+
+
+def _imgdl():
+    return ("disabled" in app.cb_imgdl.state(), bool(app.img_dl_var.get()))
+
+
+app.rule_vars["imgkeep"].set(False)
+root.update()
+uick("未开「保留插图链接」→ 置灰且不勾", _imgdl(), (True, False))
+app.rule_vars["imgkeep"].set(True)
+root.update()
+uick("勾上「保留插图链接」→ 放开并默认勾选", _imgdl(), (False, True))
+app.img_dl_var.set(False)                       # 用户手动取消
+root.update()
+app.rule_vars["url"].set(False)                 # 换别的规则触发一次刷新
+app.rule_vars["url"].set(True)
+root.update()
+uick("手动取消后不被强制勾回", _imgdl(), (False, False))
+app.rule_vars["imgkeep"].set(False)
+root.update()
+uick("再关掉 → 置灰且清空勾选", _imgdl(), (True, False))
+app.rule_vars["imgkeep"].set(True)
+root.update()
+uick("再次打开 → 又回到默认勾选", _imgdl(), (False, True))
+app.rule_vars["imgkeep"].set(False)
+root.update()
 
 print("\n== 主题按钮：过长文本用省略号截断 ==")
 

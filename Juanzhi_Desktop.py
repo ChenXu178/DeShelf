@@ -62,10 +62,6 @@ FONT_S = ("Microsoft YaHei UI", 8)
 FONT_B = ("Microsoft YaHei UI", 9, "bold")
 MONO = ("Consolas", 9)
 
-# 运行日志里「插图下载中 3/57」的刷新间隔（秒）：太密会把界面刷成幻灯片，
-# 太稀又会让人以为卡住了；首条和末条一定输出，不受这个间隔限制。
-IMG_PROG_GAP = 0.3
-
 # ============================================================ 语言
 ZH = "zh"
 EN = "en"
@@ -646,7 +642,10 @@ TEXTS = {
         "prog_done": "处理完成",
         "log_per_book": "[{0}/{1}] {2}：{3} 章，清洗删除 {4} 行",
         "log_book_fail": "[{0}/{1}] {2} 失败：{3}",
-        "log_img_prog": "  插图下载中《{0}》：{1}/{2}",
+        "log_img_start": "《{0}》插图：共 {1} 条候选链接，开始逐条处理…",
+        "log_img_one_ok": "[{0}/{1}] ✓ 已保存 {2} · {3} · {4}",
+        "log_img_one_img": "[{0}/{1}] ✓ 图片 · {2} · {3}",
+        "log_img_one_bad": "[{0}/{1}] ✗ 跳过（非图片或已失效） · {2} · {3}",
         "log_img_prefetch": "  插图链接：检查 {0} 条，认出 {1} 张",
         "log_img_save": "  插图已保存 {0} 张 → {1}",
         "log_img_skip": "  另有 {0} 条链接不是图片或打不开，已跳过",
@@ -685,6 +684,12 @@ TEXTS = {
         "d_re_bad": "正则无效", "d_re_bad_msg": "自定义章节正则无效，请检查语法。",
         "d_preview_fail": "预览失败", "d_chap_fail": "分章失败",
         "d_export_fail": "导出失败",
+        # 预览时的插图链接校验：逐条进日志（后台线程 → 队列 → 日志框）
+        "log_imgchk_start": "插图链接校验：开始逐条核验，每条结果占一行…",
+        "log_imgchk_ok": "[{0}/{1}] ✓ 图片 · {2} · {3}",
+        "log_imgchk_bad": "[{0}/{1}] ✗ 非图片或已失效 · {2} · {3}",
+        "log_imgchk_done": "插图链接校验完成：{0} 条中 {1} 条是图片",
+        "log_preview_fail": "预览失败：{0}",
         # CSV
         "csv_hdr": "书名,作者,字数,编码,大小,相对路径",
         "csv_name": "书单.csv", "csv_type": "CSV 文件",
@@ -975,7 +980,10 @@ TEXTS = {
         "prog_done": "Done",
         "log_per_book": "[{0}/{1}] {2}: {3} chapters, {4} lines removed",
         "log_book_fail": "[{0}/{1}] {2} failed: {3}",
-        "log_img_prog": "  Downloading illustrations for \"{0}\": {1}/{2}",
+        "log_img_start": "{0}: {1} candidate link(s), handling them one by one\u2026",
+        "log_img_one_ok": "[{0}/{1}] \u2713 saved {2} \u00b7 {3} \u00b7 {4}",
+        "log_img_one_img": "[{0}/{1}] \u2713 image \u00b7 {2} \u00b7 {3}",
+        "log_img_one_bad": "[{0}/{1}] \u2717 skipped (not an image / dead) \u00b7 {2} \u00b7 {3}",
         "log_img_prefetch": "  Illustration links: {0} checked, {1} image(s) found",
         "log_img_save": "  {0} illustration(s) saved to {1}",
         "log_img_skip": "  {0} link(s) were not images or unreachable — skipped",
@@ -1008,6 +1016,12 @@ TEXTS = {
         "d_re_bad": "Invalid Regex", "d_re_bad_msg": "Custom chapter regex is invalid — check the syntax.",
         "d_preview_fail": "Preview Failed", "d_chap_fail": "Split Failed",
         "d_export_fail": "Export Failed",
+        # Illustration link check during preview: one log line per link
+        "log_imgchk_start": "Verifying illustration links: one request per link, one line each\u2026",
+        "log_imgchk_ok": "[{0}/{1}] \u2713 image \u00b7 {2} \u00b7 {3}",
+        "log_imgchk_bad": "[{0}/{1}] \u2717 not an image / dead link \u00b7 {2} \u00b7 {3}",
+        "log_imgchk_done": "Illustration links checked: {1} of {0} are images",
+        "log_preview_fail": "Preview failed: {0}",
         "csv_hdr": "Title,Author,Chars,Encoding,Size,Path",
         "csv_name": "library_list.csv", "csv_type": "CSV files",
         "about_title": "About %s %s",
@@ -3768,8 +3782,10 @@ class App:
         bar.pack(fill="x")
         btnrow = ttk.Frame(bar)
         btnrow.pack(fill="x")
-        ttk.Button(btnrow, text=S["b_preview"], style="Accent.TButton",
-                   command=self.preview_clean).pack(side="left")
+        self.btn_preview = ttk.Button(btnrow, text=S["b_preview"],
+                                      style="Accent.TButton",
+                                      command=self.preview_clean)
+        self.btn_preview.pack(side="left")
         # 「已清洗内容」：不点导出也能逐条核对这本书被删掉/挖掉了什么
         self.btn_cleaned = ttk.Button(btnrow, text=S["b_cleaned"], style="Soft.TButton",
                                       command=self.show_cleaned_items)
@@ -4349,7 +4365,9 @@ class App:
         self.btn_stop.configure(state="normal" if busy else "disabled")
         self.btn_go.configure(state="disabled" if busy else "normal")
         # 分章页按钮同步禁用：批量试分/分章与导出、清洗共用同一套后台任务与「停止」
-        for b in (getattr(self, "btn_chap_try", None), getattr(self, "btn_chap_all", None),
+        # 「预览效果」也在里面：预览期间（含插图链接联网校验）再点一次不该叠一个线程
+        for b in (getattr(self, "btn_preview", None),
+                  getattr(self, "btn_chap_try", None), getattr(self, "btn_chap_all", None),
                   getattr(self, "btn_chap_tree", None)):
             if b is not None:
                 b.configure(state="disabled" if busy else "normal")
@@ -4915,6 +4933,12 @@ class App:
                     os.startfile(outdir)
                 except OSError:
                     pass
+        elif kind == "prev":
+            # 清洗预览（可能走了插图校验的子线程）：结果已在后台算好，这里只填框
+            _s, got = payload
+            if got is not None:
+                self._fill_preview(*got)
+            self.status_var.set(S["st_ready"])
         elif kind == "clean":
             _s, ok, rm_sum, cancelled = payload
             self.reload_rows()
@@ -5006,10 +5030,15 @@ class App:
             return False
 
     def refresh_imgdl_state(self):
-        """「下载插图链接」跟随清洗页的「保留插图链接」：没开就置灰且强制不勾。
+        """「下载插图链接」跟随清洗页的「保留插图链接」，按开关切换走两条路：
 
-        正文里没有插图链接可下时，这个选项只会让用户以为下了东西，所以默认关死；
-        关掉前一条时顺手清空勾选，免得上演“灰着却勾着”的坑。
+        · 开 → 取消置灰，并**默认替用户勾上**（第一次打开、或从关切到开时）；
+          之后用户自己取消勾选，别的规则再刷新也不会硬勾回来。
+        · 关 → 置灰不可选，同时清空勾选（不许出现「灰着却勾着」的状态）。
+
+        判定「从关切到开」靠 self._imgkeep_on 记忆上一次的状态：只认状态变化，
+        不认当前值，否则每次 refresh_rule_state（含语言重建）都会把用户手动
+        取消掉的勾选重新打开。
         注意：切语言时清洗页先建、导出页后建，这一步可能发生在「下载插图链接」
         还没重建出来的时候，旧控件又已销毁 —— 所以必须先确认控件还活着。
         """
@@ -5017,9 +5046,16 @@ class App:
         if not self._alive(cb):
             return
         on = bool(self.rule_vars["imgkeep"].get())
-        cb.state(["!disabled"] if on else ["disabled"])
-        if not on and self.img_dl_var.get():
-            self.img_dl_var.set(False)
+        prev = getattr(self, "_imgkeep_on", None)
+        self._imgkeep_on = on
+        if on:
+            cb.state(["!disabled"])
+            if prev is not True:
+                self.img_dl_var.set(True)      # 默认勾选
+        else:
+            cb.state(["disabled"])
+            if self.img_dl_var.get():
+                self.img_dl_var.set(False)
 
     def img_download(self):
         """主线程取当前选择：清洗规则没开「保留插图链接」时一律按不下载处理。"""
@@ -5156,20 +5192,76 @@ class App:
         t.configure(state="disabled")
 
     def preview_clean(self):
+        """预览清洗：读盘、联网校验、清洗全放后台线程，主界面不跟着卡。
+
+        「插图链接校验」要给每条链接发一次请求（单条最长 6 秒），几百条能把
+        窗口冻成幻灯片。所以这里只在主线程取参数并置忙，剩下的交给
+        preview_clean_worker；填框回主线程做（队列见 poll / on_done）。
+        """
         S = self.S
         b = self.first_selected()
         if not b:
             messagebox.showinfo(S["d_no_sel"], S["d_no_sel_msg"])
             return
+        if self.busy:
+            return
+        self.set_busy(True)
+        self.cancel = False
+        threading.Thread(target=self.preview_clean_worker,
+                         args=(b, self.active_rules(), list(self.custom_rules)),
+                         daemon=True).start()
+
+    def imgcheck_progress(self):
+        """插图校验进度：每判完一条链接往日志塞一行（序号、结论、类型、网址）。
+
+        回调在后台线程里执行，只往队列放事件，不碰任何 tk 控件。
+        """
+        S = self.S
+
+        def report(done, total, url, ok, ctype):
+            if ok:
+                self.q.put(("log", S["log_imgchk_ok"].format(
+                    done, total, ctype or "image", url)))
+            else:
+                self.q.put(("log", S["log_imgchk_bad"].format(
+                    done, total, ctype or "—", url)))
+
+        return report
+
+    def preview_clean_worker(self, b, rules, custom):
+        """后台预览：先逐条核验插图链接（结果实时进日志），再按规则清洗。
+
+        核验结果当 img_cache 传给 clean_text：清洗环节命中缓存，不会把同一批
+        链接再请求一遍（与导出时 verify_cache / prefetch 那套同一个键）。
+        """
+        S = self.S
         try:
             text = jzcore.load_text(b["path"])
-            rules = self.active_rules()
+            img_cache = None
+            if "imgcheck" in rules:
+                self.q.put(("log", S["log_imgchk_start"]))
+                img_cache = jzcore.verify_image_links(
+                    text, progress=self.imgcheck_progress(),
+                    stop=lambda: self.cancel)
+                ok_n = sum(1 for v in img_cache.values() if v)
+                self.q.put(("log", S["log_imgchk_done"].format(
+                    len(img_cache), ok_n)))
+                if self.cancel:
+                    self.q.put(("done", ("prev", None)))
+                    return
             stats = {}
-            cleaned, removed = jzcore.clean_text(text, rules, stats, self.custom_rules,
-                                                 want_del=True)
+            cleaned, _removed = jzcore.clean_text(
+                text, rules, stats, custom, img_cache=img_cache, want_del=True,
+                protect_lines=_chap_protect(jzcore.manual_records(b.get("chap_add"))))
+            self.q.put(("done", ("prev", (b, text, cleaned, stats, rules))))
         except Exception as e:
-            messagebox.showerror(S["d_preview_fail"], str(e))
-            return
+            self.q.put(("log", S["log_preview_fail"].format(e)))
+            self.q.put(("done", ("prev", None)))
+
+    def _fill_preview(self, b, text, cleaned, stats, rules):
+        """把预览结果填进左右两栏（只在主线程调用）。"""
+        S = self.S
+        removed = int(stats.get("removed") or 0)
         self._fill_before(text, stats)
         t = self.txt_after
         t.configure(state="normal")
@@ -6243,7 +6335,7 @@ class App:
                                or os.path.splitext(b.get("name") or "")[0]
                                or S["unnamed"])
                     prefetch = jzcore.prefetch_images(
-                        raw, stats=pst, progress=self.img_progress(p_title))
+                        raw, stats=pst, report=self.img_report(p_title))
                     notes.append(S["log_img_prefetch"].format(
                         pst.get("links", 0), pst.get("images", 0)))
                 adds = jzcore.manual_records(b.get("chap_add"))
@@ -6281,6 +6373,14 @@ class App:
                 images = (self.fetch_images(text, outdir, base, prefetch, notes,
                                             title=title)
                           if (img_dl and outdir) else None)
+                # 汇总里要列出已下载的插图：文件名 + 它来自哪条链接。
+                # images 的键是 image_key(链接)，这里按正文出现顺序回填原始链接。
+                img_pairs = []
+                if images:
+                    for u in jzcore.image_links_in_text(text):
+                        p = images.get(jzcore.image_key(u))
+                        if p:
+                            img_pairs.append((os.path.basename(p), u))
                 # 落盘的「整理后 TXT」是整本清洗原文（删章只作用于章节树：
                 # EPUB 目录 / 分章 TXT 不再收录被删的章，源文件和整本 TXT 保持原样）
                 if mode == "inplace":
@@ -6334,6 +6434,7 @@ class App:
                         "lines_after": len(text.splitlines()),
                         "blank": blank_n,
                         "entries": trace or [],
+                        "images": img_pairs,
                         "note": "" if (trace is not None or not rules)
                         else S["sum_note_snapshot"],
                     })
@@ -6378,22 +6479,29 @@ class App:
         blank_all = sum(int(g.get("blank") or 0) for g in groups)
         self.q.put(("log", S["log_summary_ok"].format(path, len(groups), n, blank_all)))
 
-    def img_progress(self, title):
-        """插图下载进度回调：把「第几张/共几张」原地刷到日志最后一行。
+    def img_report(self, title):
+        """插图逐条日志：每处理完一条链接就往日志塞一行（序号、结论、文件名、类型、链接）。
 
-        jzcore 每处理完一条链接调一次；一张图最长要等 20 秒超时，日志里有这行
-        才能分清「正在下图」和「程序卡死」。按 IMG_PROG_GAP 节流（首条与末条
-        一定输出），后台线程只往队列塞事件，不碰任何 tk 控件。
+        一张图最长要等 20 秒超时，逐条写日志才能分清「正在下图」和「程序卡死」：
+        比起原来那行原地刷新的「下载中 3/57」，这里能直接看到哪条失败、为什么。
+        回调在后台导出线程里执行，只往队列塞事件，不碰任何 tk 控件。
+        `done == 0` 是开跑通知（只带总数），由 jzcore 在正式处理前调一次。
         """
         S = self.S
-        last = [0.0]
 
-        def report(done, total):
-            now = time.time()
-            if 1 < done < total and now - last[0] < IMG_PROG_GAP:
-                return
-            last[0] = now
-            self.q.put(("logprog", S["log_img_prog"].format(title, done, total)))
+        def report(done, total, url, ok, ctype, name):
+            if not done:
+                self.q.put(("log", S["log_img_start"].format(title, total)))
+            elif not ok:
+                self.q.put(("log", S["log_img_one_bad"].format(
+                    done, total, ctype or "—", url)))
+            elif name:
+                self.q.put(("log", S["log_img_one_ok"].format(
+                    done, total, name, ctype or "image", url)))
+            else:
+                # 校验+下载合并时，这一步只是认出是图，落盘在 save_images 里做
+                self.q.put(("log", S["log_img_one_img"].format(
+                    done, total, ctype or "image", url)))
 
         return report
 
@@ -6402,7 +6510,7 @@ class App:
 
         目录按书名复用：同一本书重跑只是覆盖同名编号文件，不会堆出「书名 (1)」。
         prefetch 是清洗前那趟请求的结果（见 jzcore.prefetch_images）：给了它就直接
-        落盘，不再联网，避免同一批链接被请求两次。
+        落盘，不再联网，避免同一批链接被请求两次（逐条日志在那趟请求里已经打过）。
         notes 传入 list 时，成功/跳过的统计攒进去由调用方统一输出；报错仍即时打。
         """
         S = self.S
@@ -6412,8 +6520,9 @@ class App:
             if prefetch is not None:
                 got = jzcore.save_images(prefetch, text, dest, st)
             else:
-                got = jzcore.download_images(text, dest, stats=st,
-                                             progress=self.img_progress(title or base))
+                got = jzcore.download_images(
+                    text, dest, stats=st,
+                    report=self.img_report(title or base))
         except Exception as e:
             self.q.put(("log", S["log_img_fail"].format(e)))
             return None

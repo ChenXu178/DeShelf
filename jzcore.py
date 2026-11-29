@@ -269,7 +269,7 @@ URL_BODY_RE = re.compile(
 HTML_TAG_RE = re.compile(r"<[A-Za-z/!][^<>]{0,2000}>")
 # 强特征宣传词：正文里几乎不会出现，命中即可疑
 SITE_RE = re.compile(
-    r"(记住本站|收藏本站|本站地址|书籍地址|笔趣|知轩藏书|顶点小说||手机阅读|原创书库|"
+    r"(记住本站|收藏本站|本站地址|书籍地址|笔趣|知轩藏书|顶点小说|手机阅读|原创书库|"
     r"wap\.|txt下载|TXT下载|小说下载网|免费小说网|最新网址|首发网址|最新章节|查看详情|"
     r"天才一秒|无弹窗|更新最快|手打版|本章免费)|本站长期招收",
     re.I,
@@ -1162,13 +1162,14 @@ def _fetch_image(url, timeout=IMG_DL_TIMEOUT):
 
 
 def _download_image(url, timeout=IMG_DL_TIMEOUT):
-    """下载一张插图，返回 (字节, 后缀)。
+    """下载一张插图，返回 (字节, 后缀, Content-Type)。
 
-    超时、404、连不上、超过体积上限、以及“200 但返回的是网页”一律返回 (None, "")，
-    由调用方跳过这一张 —— 一张图失败不该毁掉整本书的导出。
+    超时、404、连不上、超过体积上限、以及“200 但返回的是网页”一律返回
+    (None, "", ctype)，由调用方跳过这一张 —— 一张图失败不该毁掉整本书的导出；
+    第三个值只为日志能写清「为什么跳过」（是网页还是压根没响应）。
     """
-    _ctype, data, ext = _fetch_image(url, timeout)
-    return (data, ext) if data else (None, "")
+    ctype, data, ext = _fetch_image(url, timeout)
+    return (data, ext, ctype) if data else (None, "", ctype)
 
 
 def _to_jpeg(data, ext, quality=88):
@@ -1199,7 +1200,7 @@ def _to_jpeg(data, ext, quality=88):
     return got[0], ".jpg"
 
 
-def prefetch_images(text, timeout=IMG_DL_TIMEOUT, stats=None, progress=None):
+def prefetch_images(text, timeout=IMG_DL_TIMEOUT, stats=None, progress=None, report=None):
     """把正文候选链接各请求一次，返回 {链接键: (Content-Type, 字节, 后缀)}。
 
     「插图链接校验」与「下载插图链接」同时开着时用它：一趟请求既拿到图，
@@ -1208,6 +1209,9 @@ def prefetch_images(text, timeout=IMG_DL_TIMEOUT, stats=None, progress=None):
     stats 若传入 dict，会写入 links（检查条数）、images（认出张数）、bytes（暂存字节）。
     progress 传入回调时，每处理完一条链接调用一次 progress(已完成, 总数)：
              一张图可能 20 秒才超时，界面上有进度才不会让人以为程序卡住。
+    report 传入回调时逐条报状态（界面拿它写日志）：
+             report(已完成, 总数, 网址, 是不是图, Content-Type, 文件名)；
+             开跑前先以 done=0、网址为空调一次，让界面能先报「共 N 条」。
     首页/目录页这类一眼不是图的链接先本地拦掉（见 _img_worth_trying），
     既不浪费请求，也不占用 IMG_MAX_TRIES 的尝试名额。
     """
@@ -1215,6 +1219,7 @@ def prefetch_images(text, timeout=IMG_DL_TIMEOUT, stats=None, progress=None):
     total = len(urls)
     out = {}
     held = 0
+    _img_report(report, 0, total, "", True, "", "")      # 开跑通知：只带总数
     for i, url in enumerate(urls, 1):
         if held >= IMG_PREFETCH_BYTES:
             # 图太多的书不硬撑内存：剩下的照旧由清洗校验、由下载另取一次
@@ -1222,6 +1227,7 @@ def prefetch_images(text, timeout=IMG_DL_TIMEOUT, stats=None, progress=None):
         hit = _fetch_image(url, timeout)
         held += len(hit[1])
         out[image_key(url)] = hit
+        _img_report(report, i, total, url, bool(hit[1]), hit[0], "")
         _img_progress(progress, i, total)
     if stats is not None:
         stats["links"] = len(out)
@@ -1240,12 +1246,57 @@ def _img_progress(progress, done, total):
         pass
 
 
+def _img_report(report, done, total, url, ok, ctype, name=""):
+    """逐条状态回调的唯一出口：界面代码出错不该毁掉导出。
+
+    done=0 表示「开跑」，此时 url 为空、只带总数；其余情况一条链接一次。
+    """
+    if report is None:
+        return
+    try:
+        report(done, total, url, ok, ctype, name)
+    except Exception:
+        pass
+
+
 def verify_cache(prefetch):
     """把预取结果转成「插图链接校验」的缓存：命中就不再联网。
 
     值是布尔（是不是图），键与 find_image_links 的缓存一致（image_key）。
     """
     return {k: bool(v[1]) for k, v in (prefetch or {}).items()}
+
+
+def verify_image_links(text, cache=None, timeout=IMG_TIMEOUT, progress=None, stop=None):
+    """把正文里的候选链接逐条联网核验一遍，返回 {链接键: 是不是图}。
+
+    只发请求、不改文本：结果可直接当 clean_text(img_cache=...) 传进去，
+    于是「预览效果」能把联网那一步单独放进子线程、逐条报进度，清洗时不再联网。
+    键与 verify_cache(prefetch_images(...)) 完全一致（image_key），两边可互换。
+    progress 传入回调时每判完一条调用一次
+        progress(已完成, 总数, 网址, 是不是图, Content-Type)；
+    stop 传入可调用对象时每条之前问一次，返回真就停下（已判过的结果照样返回）。
+    """
+    urls = [u for u in image_links_in_text(text) if _img_worth_trying(u)]
+    out = {} if cache is None else cache
+    total = len(urls)
+    done = 0
+    for url in urls:
+        if stop is not None and stop():
+            break
+        key = image_key(url)
+        if key in out:
+            continue
+        ctype = _img_content_type(url, timeout)
+        ok = ctype in IMG_MIMES
+        out[key] = ok
+        done += 1
+        if progress is not None:
+            try:
+                progress(done, total, url, ok, ctype)
+            except Exception:
+                pass
+    return out
 
 
 def save_images(prefetch, text, dest_dir, stats=None):
@@ -1287,7 +1338,8 @@ def save_images(prefetch, text, dest_dir, stats=None):
     return out
 
 
-def download_images(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=None, progress=None):
+def download_images(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=None, progress=None,
+                    report=None):
     """把正文里的插图按出现顺序下载到 dest_dir，返回 {链接键: 本地路径}。
 
     候选是行内全部链接（见 image_links_in_text），真图假图由响应头决定。
@@ -1295,8 +1347,10 @@ def download_images(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=None, progress
     同一条链接只下一次。jpg/png 以外（webp、gif、bmp）转成 jpg 再存，
     阅读器支持面更宽。下载失败的链接不进返回值，正文里那条链接就保持原样。
     stats 若传入 dict，会写入 links（候选链接数）与 saved（实际保存张数）。
-    progress 传入回调时，每试完一条链接调用一次 progress(已试, 总试数)：
-             一本书几百张图时，界面靠它显示「正在下第几张」。
+    progress 传入回调时，每试完一条链接调用一次 progress(已试, 总试数)。
+    report 传入回调时逐条报状态（界面拿它写日志）：
+           report(已完成, 总数, 网址, 是否成功, Content-Type, 文件名)；
+           开跑前先以 done=0、网址为空调一次，让界面能先报「共 N 条」。
     首页/目录页这类一眼不是图的链接先本地拦掉，不浪费请求（同 prefetch_images）。
     """
     urls = [u for u in image_links_in_text(text) if _img_worth_trying(u)]
@@ -1311,6 +1365,7 @@ def download_images(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=None, progress
         return {}
     out = {}
     total = min(len(urls), IMG_MAX_TRIES)
+    _img_report(report, 0, total, "", True, "", "")   # 开跑通知：只带总数
     n = 0
     tries = 0
     for url in urls:
@@ -1318,7 +1373,8 @@ def download_images(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=None, progress
         if tries >= IMG_MAX_TRIES:
             break
         tries += 1
-        data, ext = _download_image(url, timeout)
+        data, ext, ctype = _download_image(url, timeout)
+        saved = ""
         if data:
             data, ext = _to_jpeg(data, ext)      # webp/gif/bmp 统一转 jpg
             path = os.path.join(dest_dir, "%03d%s" % (n + 1, ext))
@@ -1327,8 +1383,10 @@ def download_images(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=None, progress
                     f.write(data)
                 n += 1
                 out[image_key(url)] = path
+                saved = os.path.basename(path)
             except OSError:
                 pass                             # 写不进去就跳过这一张
+        _img_report(report, tries, total, url, bool(saved), ctype, saved)
         _img_progress(progress, tries, total)
     if stats is not None:
         stats["saved"] = len(out)
@@ -1871,7 +1929,8 @@ _SUM_LABEL = {
                 "　　　原文行号 = 该内容在原文件里的行号（从 1 开始；开了「合并句中断行」"
                 "按合并后的行算）；\n"
                 "　　　清理原因 = 命中的那条规则（自定义规则给出规则名或正则）；\n"
-                "　　　空格与空行不逐条列出，只统计删除数量。"),
+                "　　　空格与空行不逐条列出，只统计删除数量；\n"
+                "　　　插图 = 本次下载到「输出目录/插图/书名」的文件名，右侧是它来自哪条链接。"),
         "total": "共 %d 本书 · 清理 %d 条 · 删除空行 %d 行",
         "book": "[%d/%d] 《%s》%s",
         "author": " · %s",
@@ -1886,6 +1945,8 @@ _SUM_LABEL = {
         "unknown": "（未标注原因）",
         "empty": "（无清理记录）",
         "skip": "（未记录明细：%s）",
+        "imgs": "插图：%d 张（文件名 ← 原始链接）",
+        "img_item": "  %s  ←  %s",
     },
     "en": {
         "head": APP_CN + " " + APP_EN + " · Cleanup Summary",
@@ -1899,7 +1960,9 @@ _SUM_LABEL = {
                 "\u201cjoin wrapped lines\u201d on, lines are counted after joining);\n"
                 "      Reason = the rule that removed it (custom rules show their name "
                 "or pattern);\n"
-                "      blank lines and whitespace are not listed one by one, only counted."),
+                "      blank lines and whitespace are not listed one by one, only counted;\n"
+                "      Illustrations = files saved under \u201coutput/\u56fe\u63d2/\u4e66\u540d\u201d, "
+                "each followed by the link it came from."),
         "total": "%d book(s) · %d record(s) · %d blank line(s) removed",
         "book": "[%d/%d] %s%s",
         "author": " by %s",
@@ -1914,6 +1977,8 @@ _SUM_LABEL = {
         "unknown": "(reason not recorded)",
         "empty": "(nothing removed)",
         "skip": "(detail not recorded: %s)",
+        "imgs": "Illustrations: %d (file \u2190 source link)",
+        "img_item": "  %s  \u2190  %s",
     },
 }
 
@@ -2050,6 +2115,14 @@ def summary_text(books, rules=None, lang="zh", when=None, custom=None):
                                     _reason_text(e, by_id, kinds, L),
                                     kinds.get(e.get("kind"), e.get("kind") or ""),
                                     txt))
+        # 已下载的插图：文件名 ← 原始链接（images 由导出流程按正文顺序回填）
+        imgs = b.get("images") or ()
+        if imgs:
+            out.append("")
+            out.append(L["imgs"] % len(imgs))
+            for item in imgs:
+                name, url = (item[0], item[1]) if len(item) > 1 else (item[0], "")
+                out.append(L["img_item"] % (name, url))
         out.append("")
     return "\n".join(out) + "\n"
 
@@ -4437,7 +4510,7 @@ def download_cover_image(url, dest_path, timeout=IMG_DL_TIMEOUT):
     链接返回的不是图片、写盘失败一律返回 None，由界面提示用户重试。
     请求走插图下载同一套逻辑（超时、体积上限、按文件头认格式）。
     """
-    data, ext = _download_image(url, timeout)
+    data, ext, _ctype = _download_image(url, timeout)
     if not data:
         return None
     tmp = None
