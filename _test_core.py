@@ -259,6 +259,16 @@ check("逐位拼接 二〇二四", jzcore.cn_to_int("二〇二四"), 2024)
 check("逐位拼接 混写 4八2", jzcore.cn_to_int("4八2"), 482)
 check("逐位拼接 前导零", jzcore.cn_to_int("〇〇一"), 1)
 check("逐位写法进标题", jzcore.parse_chap_numbers("第四八二章 骤雨初歇，怒拳"), [(482, "章")])
+# 位权字前省略「一」：老小说常见的「第一百十回」
+check("百位省略 一百十", jzcore.cn_to_int("一百十"), 110)
+check("百位省略 一百十一", jzcore.cn_to_int("一百十一"), 111)
+check("百位省略 一百十三", jzcore.cn_to_int("一百十三"), 113)
+check("千位省略 一千一百十", jzcore.cn_to_int("一千一百十"), 1110)
+check("回目 第一百十回", jzcore.parse_chap_numbers("第一百十回 教头"), [(110, "回")])
+check("回目 第一百十一回", jzcore.parse_chap_numbers("第一百十一回 风雪"), [(111, "回")])
+check("三种写法同值",
+      [jzcore.parse_chap_numbers(s)[0][0]
+       for s in ("第一百十三章", "第一一三章", "第一百一十三章")], [113, 113, 113])
 check("一行三级", jzcore.parse_chap_numbers("第一部 第二卷 第三十一章"),
       [(1, "部"), (2, "卷"), (31, "章")])
 check("标题夹带上级不算层级", jzcore.parse_chap_numbers("第三十章 他还会有第二部电影吗？"),
@@ -404,6 +414,26 @@ check("感言不影响番外父节点", (r["bad"], r["depths"].get(5)), (0, 2))
 r = cks(["第1章 a", "第3章 完本感言"])
 check("带号的感言仍按章节校验", r["marks"].get(2), "第2章缺失/顺序错误")
 
+# 卷首卷尾固定名目（序章/序言/楔子/引子/尾声/尾聲）：无号属正常，标题和层级都不动
+r = cks(["序章 开始", "第1章 a", "第2章 b"])
+check("序章无号不报 fail", r["bad"], 0)
+check("序章仍进树", r["tree"], 3)
+
+r = cks(["【楔子】", "引子", "第1章 a", "尾聲"])
+check("楔子/引子/尾聲一并豁免", r["bad"], 0)
+check("特殊名目不占正文号", r["depths"].get(3), 1)
+
+r = cks(["第一卷 起", "第1章 a", "第2章 b", "尾声 （大结局）"])
+check("尾声不报 fail", r["bad"], 0)
+check("尾声不改变既有层级",
+      (r["levels"], r["depths"].get(2), r["lv"].get(1)), (2, 2, 1))
+
+r = cks(["第1章 序章", "第2章 b"])
+check("带号的序章照常校验", (r["bad"], r["depths"].get(1)), (0, 1))
+
+r = cks(["序言 x", "第1章 a", "无序号杂标题", "第4章 d"])
+check("序言豁免但杂标题仍报", 3 in r["marks"], True)
+
 # 逐位数字章节号：与常规读法/阿拉伯数字等价，连号与去重都按同一个值算
 r = cks(["第四八一章 a", "第四八二章 b"])
 check("逐位章节号连号", r["bad"], 0)
@@ -414,6 +444,18 @@ check("两种读法混用也连号", r["bad"], 0)
 
 r = cks(["第四八二章 a", "第482章 b"])
 check("逐位与阿拉伯数字视为同号", r["marks"].get(2), "章节重复（第482章）")
+
+# 百位以上：109 → 110 → 111 必须连号（「第一百十回」曾会被读成 100）
+r = cks(["第一百八回 a", "第一百九回 b", "第一百十回 c", "第一百十一回 d",
+         "第一百十二回 e", "第一百十三回 f"])
+check("百位以上连号", r["bad"], 0)
+check("百位以上层级", r["levels"], 1)
+
+r = cks(["第一百十回 a", "第一百十二回 c"])
+check("百位以上缺章文案", r["marks"].get(2), "第111章缺失/顺序错误")
+
+r = cks(["第一百十回 a", "第110回 b"])
+check("省略写法与阿拉伯数字同号", r["marks"].get(2), "章节重复（第110章）")
 
 # 倒金字塔兜底：105 章里夹一个「第50章 第1节」，节被当子章节 → 该章 fail，树退回 1 级
 r = cks(["第%d章 t" % i for i in range(1, 101)][:49] + ["第50章 第1节 小节"]
@@ -431,6 +473,11 @@ check("无序号章记 0", "[0] 开篇" in rep, True)
 check("卷行顶格", "\n[1] 第一卷 作家之路 第1章 骚年" in rep, True)
 check("子章节缩进", "\n    [2] 第2章 这个世界" in rep, True)
 check("换卷空一行", "\n\n[3] 第二卷 绽放 第3章 写诗" in rep, True)
+
+# 序章/尾声：导出里保留标题原文、显示「正常」，不参与编号
+rep_sp = jzcore.chapter_tree_report(["序章 开始", "第1章 a", "尾声 （大结局）"])
+check("导出序章原文不变", "[0] 序章 开始  ← 无序号 | 正常" in rep_sp, True)
+check("导出尾声原文不变", "[0] 尾声 （大结局）  ← 无序号 | 正常" in rep_sp, True)
 
 rep_en = jzcore.chapter_tree_report(titles, None, ["Book: demo"], lang="en")
 check("英文导出标题", rep_en.splitlines()[0], "Chapter tree export")
