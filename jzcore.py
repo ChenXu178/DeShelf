@@ -281,6 +281,9 @@ SITE_RE = re.compile(
 
 NAV_RE = re.compile(r"^\s*(前一页|后一页|上一页|下一页|上一章|下一章|返回目录|返回书城|加入书架|加入书签|回首页|回目录|"
                     r"推荐票|月票|投推荐|打赏|本章未完|未完待续|<--|-->|=====|-----)")
+# 乱码字符：替换符（U+FFFD）、私用区、不可见控制符。这条正则只负责「定位」，
+# 清洗时用 sub 把命中的片段原地抹掉，行内其余正文与标点照旧保留；
+# 抹完只剩空白（整行都是乱码）才退化成整行删除。
 MOJI_RE = re.compile(r"[\ufffd\ue000-\uf8ff]|[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 # 判定“这行是不是广告”用的尺子
@@ -514,14 +517,17 @@ RULES = [
     {"id": "nav", "name": "翻页导航残留", "name_en": "Pagination leftovers",
      "tip": "删除“上一页”“本章未完”等导航整行", "tip_en": "Remove nav-only lines such as \u201cprev page\u201d / \u201cto be continued\u201d"},
     {"id": "moji", "name": "乱码行", "name_en": "Corrupted lines",
-     "tip": "删除含替换符或不可见控制符的整行", "tip_en": "Remove lines with replacement or invisible control characters"},
+     "tip": "只抹掉行内的乱码字符（替换符 U+FFFD、私用区字符、不可见控制符），"
+            "行内其余正文照旧保留；整行都是乱码时才删掉整行",
+     "tip_en": "Strips the corrupted characters only (U+FFFD, private-use and invisible control "
+               "characters) and keeps the rest of the line; the whole line is removed only when "
+               "nothing else is left"},
     {"id": "dupchap", "name": "重复章节标题", "name_en": "Repeated chapter titles",
      "tip": "连排的同一标题行只留第一行（空行与空格不算正文）；"
-            "标题里连写的重复章号也只留一处。标题按「章节節回卷篇集部/序章/番外」识别",
+            "标题里连写的重复章号也只留一处",
      "tip_en": "Keeps only the first of a run of identical chapter headings (blank lines and spaces "
                "do not count as content); a chapter number written twice inside a heading is "
-               "collapsed to one. Headings are recognised by keywords such as \u7ae0 \u8282 "
-               "\u7bc0 \u56de \u5377 \u7bc7 \u96c6 \u90e8, \u5e8f\u7ae0 and \u756a\u5916"},
+               "collapsed to one"},
     {"id": "punct", "name": "标点单独占一行（默认关）", "name_en": "Punctuation alone on a line",
      "tip": "整行只有一个收尾引号、句号或逗号的，接回上一行末尾。省略号/破折号独占一行（“……”“——”）是作家故意排的，不动。默认关闭，勾选才改",
      "tip_en": "A line holding only a closing quote or a comma / full stop is pulled back onto the previous line. Ellipsis-only lines such as \u201c\u2026\u201d are left alone \u2014 authors use them on purpose. Off by default"},
@@ -1833,8 +1839,22 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
                 drop = True
                 rule = "nav"
             elif "moji" in on and MOJI_RE.search(s):
-                drop = True
-                rule = "moji"
+                # 只把命中的乱码片段原地抹掉：行内其余正文与标点留在原行，
+                # 抹完只剩空白（整行都是乱码）才退化成整行删除。
+                moji_spans = [(m.start(), m.end()) for m in MOJI_RE.finditer(s)]
+                s_clean = MOJI_RE.sub("", s)
+                if not s_clean.strip(" \u3000"):
+                    drop = True
+                    rule = "moji"
+                else:
+                    if want_del:
+                        # 记下被抹掉的区间，预览里只把这几段标红
+                        cur = mark_map.setdefault(raw, [])
+                        for a, z in moji_spans:
+                            cur.append((a + lead, z + lead))
+                    _note("moji", "".join(s[a:z] for a, z in moji_spans),
+                          i_raw, "moji")
+                    s = s_clean
         if drop:
             removed += 1
             if want_del:
@@ -1998,15 +2018,16 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
 SUMMARY_NAME = "清洗内容汇总.txt"
 
 # 清理明细的类型（clean_text 的 stats["trace"][i]["kind"]）
-TRACE_KINDS = ("drop", "cut", "tag", "custom", "jsdup", "dupchap", "dupnum")
+TRACE_KINDS = ("drop", "cut", "tag", "moji", "custom", "jsdup", "dupchap", "dupnum")
 
 _TRACE_LABEL = {
     "zh": {"drop": "整行删除", "cut": "行尾裁剪", "tag": "HTML 标签",
-           "custom": "自定义规则", "jsdup": "简繁重复",
+           "moji": "乱码清除", "custom": "自定义规则", "jsdup": "简繁重复",
            "dupchap": "重复标题", "dupnum": "重复序号"},
     "en": {"drop": "line removed", "cut": "tail trimmed", "tag": "HTML tag",
-           "custom": "custom rule", "jsdup": "script duplicate",
-           "dupchap": "repeated title", "dupnum": "repeated number"},
+           "moji": "corrupted chars removed", "custom": "custom rule",
+           "jsdup": "script duplicate", "dupchap": "repeated title",
+           "dupnum": "repeated number"},
 }
 
 _SUM_LABEL = {
