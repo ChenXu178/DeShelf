@@ -2,6 +2,30 @@
 
 > 本地 TXT 整理工具 — 扫描 · 清洗 · 分章 · **导出 EPUB / TXT**
 >
+> **v1.6.1M** · 这一版把「分章」从只看数字变成能看正文：逐章预览、正则搜索、手动建章 / 删章、异常跳转一次补齐；清洗多了「重复章节标题」与「已清洗内容」窗口，主程序改用 asyncio 编排，插图联网从一条条等改成 6 条一批并发。
+>
+> **功能新增**
+>
+> ① **分章正文预览**——双击章节（批量列表里双击书名）打开逐行正文窗口，只渲染目标章附近的行、滚动续载；底栏可复制选中行，也能直接「创建章节」。
+> ② **预览内正则搜索**——首次点「搜索」跳到第一个匹配，再点就是下一个（到末尾回到首个），显示「第 N/M 个匹配」；正则写错当场提示，不会静默失败。
+> ③ **手动建章 / 删章**——在预览里挑一行建章（标题自己填），这一行会被保护：段落修复既不把它并走、也不让它吸走上一行，分章锚点一定找得回来；章节列表右键「从目录删除该章节」，标题与正文并入相邻章（一个字不丢，源文件不动），「恢复已删除的章节」可撤销，换了分章规则旧删除记录自动清空。
+> ④ **章节树看得见**——章节列表按卷/部/章逐级缩进（一行里写了多级标题的，切分时先拆成独立条目），单元格标「第 N 级」；新增「跳转异常位置」，红行逐个跳、到末尾回到首个，没有异常时按钮自动置灰；EPUB 的 nav / ncx 目录也按同一棵树逐级嵌套。
+> ⑤ **重复章节标题**（清洗规则，默认开）——连排的同一标题只留第一行，标题里连写的重复章号只留一处；「算不算标题」与智能分章共用一套判据，删掉的行和试分出来的标题不会各说各话。
+> ⑥ **已清洗内容窗口**——逐条列出被删 / 被裁的文字、它在原文里的行号、命中的规则，选中看全文，可复制选中或全部；与「清洗内容汇总.txt」同一套出口。
+> ⑦ **开篇判定简化**——首章之前的所有内容都算开篇，不再逐行猜。
+> ⑧ **程序图标**——`assets/deshelf.ico` 由 `tools/make_icon.py` 生成，EXE 与窗口都带上。
+>
+> **问题优化**
+>
+> ① **asyncio 改造**——扫描 / 清洗 / 分章 / 导出 / 封面渲染 / 插图联网都跑在独立事件循环线程上，阻塞调用丢进线程池，主线程只消费队列；大批量操作时那几秒「未响应」没有了，行为与旧版一致。
+> ② **插图联网并发**——校验 / 预取 / 下载按 6 条一批并发（环境变量 `JUANZHI_IMG_CONCURRENCY` 可调），批内并发、批间串行，日志顺序与落盘编号仍是正文顺序；单条失败重试 2 次并退避，另有单请求硬上限与整批时间预算，到点收手时已下好的图照常保留。
+> ③ **插图日志逐条化**——每条链接一行：✓ 已保存 / ✓ 图片 / ✗ 跳过（非图片或已失效），带 Content-Type 与原始链接；「清洗内容汇总」里追加「插图：N 张（文件名 ← 原始链接）」。
+> ④ **章节序号认得更准**——中文数字两种读法分开：有位权字按数值读（四百八十二 = 482），没有就逐位拼（第四八二章 = 482，旧版只留最后一位读成 2）；「一百十」= 110 这类省掉「一」的写法按 1 补齐。
+> ⑤ **卷首卷尾与番外**——序章 / 序言 / 楔子 / 引子 / 尾声不报错、不占号；带序号的番外（「第1366章 番外一」）与正文一起连号，无号番外（「番外一 小剧场」）自成一组，还能挂自己的子章节（「番外」→「第一章 …」）；作者的话 / 感言 / 请假条不再打断连号判断。
+> ⑥ **乱码只抹乱码**——旧版整行删，现在只抹掉替换符、私用区字符与不可见控制符，行内其余正文照旧保留，整行都是乱码才删；预览与汇总里只标红被抹掉的那几段。
+> ⑦ **广告与导航词表扩充**——补了知轩藏书、原创书库、最新章节、查看详情、本站长期招收等；翻页导航补「前一页 / 后一页 / 回首页 / 回目录」。
+> ⑧ **细节**——主窗口首次显示即居中；次要按钮配色统一；测试脚本跑完自动清理生成文件。
+>
 > **v1.6.0M** · 这一版把「插图 + 排版」补齐：正文配图能保留、校验、下载并打进 EPUB，导出前可挑版面主题、逐本配封面；分章多了章节树校验，导出多了文件名格式与清洗汇总。
 >
 > **功能新增**
@@ -96,11 +120,26 @@
 | 步骤 | 做什么 |
 |---|---|
 | **1 扫描入库** | 递归扫描目录，自动识别编码（GBK / UTF-8 / UTF-8 BOM / UTF-16），统计字数（按万/亿显示），按内容 MD5 标出重复文件；右键可改书名 / 作者 |
-| **2 批量清洗** | 14 条规则：网址行（长网址、含网址的 HTML 标签都认）、**保留插图链接**、**插图链接校验**（默认关，逐条请求确认真是图片）、站点宣传行、翻页导航残留、乱码行、**标点单独占一行**（默认关，省略号/破折号独占一行不动）、**合并句中断行**（默认关）、空行、首尾空白、全角转半角、段落缩进、**简繁重复行**。预览里被清洗的部分标红 |
-| **3 智能分章** | 内置中文网文章节规则库，也支持全局 / 本书专用自定义正则；**章节树校验**逐章核对缺章、重复、顺序与章号，可把层级与校验结果导出成 txt |
+| **2 批量清洗** | 15 条规则：网址行（长网址、含网址的 HTML 标签都认）、**保留插图链接**、**插图链接校验**（默认关，逐条请求确认真是图片）、站点宣传行、翻页导航残留、**乱码行**（只抹乱码字符，整行都是乱码才删）、**重复章节标题**、**标点单独占一行**（默认关，省略号/破折号独占一行不动）、**合并句中断行**（默认关）、空行、首尾空白、全角转半角、段落缩进、**简繁重复行**。预览里被清洗的部分标红，另可开「已清洗内容」窗口逐条核对原文行号、命中规则 |
+| **3 智能分章** | 内置中文网文章节规则库，也支持全局 / 本书专用自定义正则；**章节树校验**逐章核对缺章、重复、顺序与章号，可把层级与校验结果导出成 txt，一键跳转异常位置；桌面版列表按卷/部/章缩进，双击任意一章看**逐行正文预览**（正则搜索、选中行建章、右键删章） |
 | **4 导出分发** | 导出 EPUB（带多级目录，部/卷/章在阅读器侧边栏逐级展开；10 套版面主题、逐本封面，正文插图可下载并打包进书）、合并 TXT、分章 TXT；文件名可选保持原样 / 作者名 - 书名 / [作者名] 书名 / 《书名》作者：作者名 / 自定义；清洗结果可输出到新目录、原地覆盖（先备份 .bak）或不落盘，并可生成「清洗内容汇总.txt」核对误删 |
 
 其它：目录记忆、扫描索引缓存（秒开）、书单导出 CSV、规则包 JSON 导入导出、按内容指纹找出重复文件。
+
+### 界面预览
+
+v1.6.1M 的主程序界面：
+
+| | |
+|---|---|
+| **① 扫描入库** | **② 批量清洗** |
+| <img src="screenshot/1.扫描入库.png" width="480" alt="扫描入库"> | <img src="screenshot/2.批量清洗.png" width="480" alt="批量清洗"> |
+| **③ 智能分章** | **④ 正文预览** |
+| <img src="screenshot/3.智能分章.png" width="480" alt="智能分章"> | <img src="screenshot/4.正文预览.png" width="480" alt="正文预览"> |
+| **⑤ 导出分发** | **⑥ 版面主题** |
+| <img src="screenshot/5.导出分发.png" width="480" alt="导出分发"> | <img src="screenshot/6.主题.png" width="480" alt="版面主题"> |
+| **⑦ 封面设置** | |
+| <img src="screenshot/7.封面.png" width="480" alt="封面设置"> | |
 
 ### 为什么要转 EPUB
 
@@ -153,23 +192,24 @@ Mac 上用 Chrome / Edge 打开，可以授权整个文件夹、把结果写回�
 - EPUB 由标准库 `zipfile` 手写（EPUB 3：nav 导航文档 + toc.ncx 双份目录，都按部/卷/章逐级嵌套，新老阅读器都能展开）；主题 CSS 与预览图随包内置，也可在 EXE 同级放 `styles` 覆盖
 - 编码识别不依赖 chardet：BOM 判断 → UTF-8 严格解码 → 含 NUL 字节判 UTF-16 → 回落 GBK
 - 扫描结果缓存在目录下的 `.deshelf_index.json`，校验 mtime 与体积判断缓存是否过期
-- 批量处理在后台线程执行，界面不卡，可随时停止
+- 批量处理用 asyncio 编排（`jzasync.py`）：事件循环跑在独立线程，阻塞调用进线程池，主线程只消费队列；插图联网按 `IMG_CONCURRENCY`（默认 6）分批并发，可随时停止
 - 仓库自带 `build.bat` + `卷帙.spec`，一条命令出 EXE；打包时剔除 numpy / OpenBLAS / AVIF 与系统 DLL
 
 ### 本版实测
 
-每次发版前跑完整回归，下面是 v1.6.0M 的实际结果（数字来自仓库里的测试脚本，不是估算）：
+每次发版前跑完整回归，下面是 v1.6.1M 的实际结果（数字来自仓库里的测试脚本，不是估算）：
 
 | 测试 | 覆盖什么 | 结果 |
 |---|---|---|
-| 核心逻辑 | `_test_core.py`：编码 / 清洗 / 分章（含多级章节树拆条）/ 章节树 / 文件名格式 / EPUB 与 TXT 导出 / 去重指纹 | 128 项通过 |
-| 端到端 | `_test_flow.py`：扫描 → 清洗 → 分章 → 导出全流程，含失败分支与异常标红 | 59 项通过 |
-| 封面 | `_test_cover.py`：5 套内置封面、同名图、网络图转码、EPUB 引用 | 114 项通过 |
-| 界面 | `_test_ui.py`：字数显示、文字省略、按钮与弹窗状态 | 40 项通过 |
-| 双语词典 | `_test_bilingual.py`：中英 290 键 ×2 对齐、占位符与文案长度 | 42 项通过 |
-| 清洗一致性 | `tools/test_clean_parity.py`：逐条规则比对两端输出 | 53 项通过 |
-| 网页核心 | `tools/test_web_core.mjs`：分章（含多级章节树拆条）/ 清洗 / 简繁 / 主题 / 封面 / EPUB 多级目录 / 导出逻辑 | 123 项通过 |
-| 浏览器冒烟 | `tools/smoke_web_browser.mjs`：headless 真浏览器点界面，含多级章节缩进与 EPUB 目录 | 77 项通过 |
+| 核心逻辑 | `_test_core.py`：编码 / 清洗（重复标题、乱码片段）/ 分章（含多级章节树拆条）/ 章节树 / 文件名格式 / EPUB 与 TXT 导出 / 去重指纹 | 212 项通过 |
+| 端到端 | `_test_flow.py`：扫描 → 清洗 → 分章 → 导出全流程，含失败分支与异常标红 | 86 项通过 |
+| 封面 | `_test_cover.py`：5 套内置封面、同名图、网络图转码、EPUB 引用、插图清单 | 118 项通过 |
+| 界面 | `_test_ui.py`：字数显示、文字省略、按钮与弹窗状态 | 87 项通过 |
+| 双语词典 | `_test_bilingual.py`：中英 290 键 ×2 对齐、占位符与文案长度 | 43 项通过 |
+| 异步编排 | `_test_async.py`：事件循环线程、并发闸门、跨线程队列与超时收手 | 26 项通过 |
+| 清洗一致性 | `tools/test_clean_parity.py`：逐条规则比对两端输出，含重复标题 / 乱码片段 / 章节校验口径 | 66 项通过 |
+| 网页核心 | `tools/test_web_core.mjs`：分章（含多级章节树拆条与番外分组）/ 清洗 / 简繁 / 主题 / 封面 / EPUB 多级目录 / 导出逻辑 | 153 项通过 |
+| 浏览器冒烟 | `tools/smoke_web_browser.mjs`：headless 真浏览器点界面，含多级章节缩进、异常跳转、删章与恢复、已清洗内容窗口、EPUB 目录 | 81 项通过 |
 | 真实书 | v1.5.5 的反馈样本（81 万字）：桌面版与网页版各跑一遍，核章号是否连续、有无假章 | 旧 81 章 → 新 106 章，缺号 0 |
 
 两条硬性约束，每次都过：
@@ -247,8 +287,8 @@ Mac 上用 Chrome / Edge 打开，可以授权整个文件夹、把结果写回�
 需要批量"原地覆盖写回"原始文件时用桌面版 EXE。
 
 **自检通过**：
-- 单测：核心 128 / 端到端 59 / 封面 114 / 界面 40 项全过（详见上文「本版实测」）
-- 真实浏览器冒烟 77/77（Edge headless · 页面初始化 / 双语切换 / 文件入库 / 清洗 / 分章 / 多级章节缩进 / 主题 / 封面 / 插图 / 导出）
+- 单测：核心 212 / 端到端 86 / 封面 118 / 界面 87 / 双语 43 / 异步 26 项全过（详见上文「本版实测」）
+- 真实浏览器冒烟 81/81（Edge headless · 页面初始化 / 双语切换 / 文件入库 / 清洗 / 已清洗内容 / 分章 / 多级章节缩进 / 异常跳转 / 删章与恢复 / 主题 / 封面 / 插图 / 导出）
 - 双语词典 290 键 + 290 键完全对齐
 
 ---
@@ -256,6 +296,30 @@ Mac 上用 Chrome / Edge 打开，可以授权整个文件夹、把结果写回�
 ## English
 
 > Local TXT organizing tool — scan · clean · split · **export EPUB / TXT**
+>
+> **v1.6.1M** · This release turns chapter splitting from a number into something you can read: per-chapter text preview, regex search, manual chapter creation and removal, jump-to-issue, plus a repeated-title cleaning rule and a cleaned-items window. The desktop app now runs on asyncio, and illustration requests go six at a time instead of one by one.
+>
+> **New features**
+>
+> (1) **Chapter text preview.** Double-click a chapter (a book title in the batch list) to open a line-by-line window that renders only the lines around the target chapter and loads more as you scroll; the bottom bar copies the selected line or creates a chapter from it.
+> (2) **Regex search inside the preview.** The first click jumps to the first match, the next click moves on and wraps around at the end, with a “match N/M” readout; an invalid pattern is reported instead of failing silently.
+> (3) **Manual chapter create / remove.** Pick any line in the preview and create a chapter there; that line is protected so paragraph repair neither merges it away nor pulls the previous line into it, and the split anchor is always found again. Right-click a chapter in the list to drop it from the TOC — its title and text merge into the neighbouring chapter, nothing is lost and the source file is untouched; “restore removed chapters” undoes it, and changing the split rule clears the old removals.
+> (4) **Visible chapter tree.** The chapter list indents by part / volume / chapter (a line carrying several levels is split into separate entries first) and marks the level per row; a new “Jump to issue” button steps through the red rows and wraps around, greying out when there is nothing to jump to. The EPUB nav / ncx TOC nests along the same tree.
+> (5) **Repeated chapter titles** (cleaning rule, on by default). A run of identical consecutive headings keeps only the first, and a chapter number written twice inside one heading is collapsed to one; “is this a heading” uses the same test as splitting, so the lines cleaning deletes and the headings splitting finds cannot disagree.
+> (6) **Cleaned-items window.** Every removed or trimmed piece of text, its line number in the original file and the rule that matched, with the full text on selection and copy for one row or all; it shares the export used by “清洗内容汇总.txt”.
+> (7) **Simpler front-matter rule.** Everything before the first chapter counts as front matter — no more guessing line by line.
+> (8) **App icon.** `assets/deshelf.ico`, generated by `tools/make_icon.py`, is now used by the EXE and the window.
+>
+> **Fixes & optimisations**
+>
+> (1) **asyncio throughout.** Scanning, cleaning, splitting, exporting, cover rendering and illustration traffic run on a dedicated event-loop thread, blocking calls go to a thread pool, and the main thread only drains queues; the multi-second “not responding” pauses during large batches are gone, with behaviour unchanged.
+> (2) **Concurrent illustration requests.** Verification, prefetch and download run six links per batch (tunable with `JUANZHI_IMG_CONCURRENCY`), concurrent inside a batch and serial between batches, so log order and file numbering still follow the text; each link is retried twice with backoff, on top of a per-request hard limit and a whole-task time budget — when the budget runs out, images already fetched are kept.
+> (3) **One log line per illustration.** ✓ saved / ✓ image / ✗ skipped (not an image or dead), with the Content-Type and the source URL; the cleanup summary now appends “illustrations: N (file ← source link)”.
+> (4) **Chapter numbers parse more accurately.** Chinese numerals get two readings: with a place unit they accumulate (四百八十二 = 482), without one they concatenate digit by digit (第四八二章 = 482, previously read as 2); elided “一” forms such as 一百十 = 110 are filled in.
+> (5) **Front and back matter, and extras.** 序章 / 序言 / 楔子 / 引子 / 尾声 no longer count as errors or consume a number; numbered extras (「第1366章 番外一」) stay in the main sequence, while unnumbered ones (「番外一 小剧场」) form their own group and can parent their own sub-chapters; author notes, afterwords and leave notices no longer break the numbering check.
+> (6) **Mojibake removal strips only the mojibake.** The old rule deleted the whole line; now only replacement characters, private-use characters and invisible control characters are removed, the rest of the line survives, and the line goes only when nothing else is left; the preview and summary tint exactly the removed spans.
+> (7) **More ad and nav patterns.** Added 知轩藏书, 原创书库, 最新章节, 查看详情, 本站长期招收 and friends; pagination leftovers now include 前一页 / 后一页 / 回首页 / 回目录.
+> (8) **Details.** The main window is centred on first show, secondary button colours are consistent, and the test scripts clean up after themselves.
 >
 > **v1.6.0M** · Illustrations and layout are now one complete path: pictures found in the text can be kept, verified, downloaded and packed into the EPUB, and before export you can pick a layout theme and set covers book by book; chapter splitting gains a chapter-tree check, and export gains file-name formats plus a cleanup summary.
 >
@@ -347,12 +411,27 @@ only when you opt in to verifying / downloading illustration links.
 | Step | What happens |
 |---|---|
 | **1 Scan** | Recursively scans a folder, auto-detects encoding (GBK / UTF-8 / UTF-8 BOM / UTF-16), counts characters (shown as 万/亿 or K/M), flags duplicates by content MD5; right-click to edit title / author |
-| **2 Clean** | 14 rules: URL lines (long URLs and HTML tags carrying a URL included), **keep illustration links**, **verify illustration links** (off by default; requests each link), site promo lines, page-nav leftovers, mojibake lines, **punctuation alone on a line** (off by default; ellipsis/dash-only lines are never touched), **join mid-sentence line breaks** (off by default), blank lines, trailing spaces, full-width to half-width, paragraph indent, **duplicate simplified/traditional lines**. Removed text is tinted in the preview |
-| **3 Chapters** | Built-in regex library for Chinese web-novel chapter headings, plus global / per-book custom regex; a **chapter-tree check** flags missing chapters, duplicates, out-of-order and wrong numbers, and the levels plus check results can be exported as txt |
+| **2 Clean** | 15 rules: URL lines (long URLs and HTML tags carrying a URL included), **keep illustration links**, **verify illustration links** (off by default; requests each link), site promo lines, page-nav leftovers, **corrupted lines** (only the corrupted characters are stripped; the line goes only when nothing else is left), **repeated chapter titles**, **punctuation alone on a line** (off by default; ellipsis/dash-only lines are never touched), **join mid-sentence line breaks** (off by default), blank lines, trailing spaces, full-width to half-width, paragraph indent, **duplicate simplified/traditional lines**. Removed text is tinted in the preview, and a **cleaned-items window** lists every removal with its source line number and the rule that matched |
+| **3 Chapters** | Built-in regex library for Chinese web-novel chapter headings, plus global / per-book custom regex; a **chapter-tree check** flags missing chapters, duplicates, out-of-order and wrong numbers, exports the levels plus check results as txt and can jump to each issue; in the desktop build the list indents by part / volume / chapter and double-clicking a chapter opens a **line-by-line text preview** (regex search, create a chapter from a line, remove a chapter) |
 | **4 Export** | EPUB with a nested multi-level table of contents (parts / volumes / chapters expand level by level in the reader sidebar), 10 layout themes, per-book covers and illustrations packed into the book; merged TXT; one file per chapter. Five file-name formats, three destinations (new folder / overwrite with `.bak` / export only), and an optional “清洗内容汇总.txt” listing everything the cleaning removed |
 
 Also: remembers the last folder, caches the scan index for instant reload, exports the book list as CSV,
 imports / exports rule packs as JSON, and finds duplicates by content fingerprint.
+
+### Screenshots
+
+The desktop app as of v1.6.1M:
+
+| | |
+|---|---|
+| **① Scan** | **② Clean** |
+| <img src="screenshot/1.扫描入库.png" width="480" alt="Scan"> | <img src="screenshot/2.批量清洗.png" width="480" alt="Clean"> |
+| **③ Chapters** | **④ Text preview** |
+| <img src="screenshot/3.智能分章.png" width="480" alt="Chapters"> | <img src="screenshot/4.正文预览.png" width="480" alt="Text preview"> |
+| **⑤ Export** | **⑥ Layout themes** |
+| <img src="screenshot/5.导出分发.png" width="480" alt="Export"> | <img src="screenshot/6.主题.png" width="480" alt="Layout themes"> |
+| **⑦ Covers** | |
+| <img src="screenshot/7.封面.png" width="480" alt="Covers"> | |
 
 ### Why EPUB
 
@@ -403,24 +482,25 @@ The **Web version** `DeShelf.html` is also on the same Release page (source: `we
 - EPUB is written by hand with the standard-library `zipfile` (EPUB 3: both a nav document and toc.ncx, nested by part/volume/chapter so new and old readers can expand it); the theme CSS files and their previews are bundled, and a `styles` folder next to the EXE overrides them
 - Encoding detection without chardet: BOM check → strict UTF-8 decode → NUL byte test for UTF-16 → fall back to GBK
 - Scan results cached in `.deshelf_index.json`, invalidated by mtime and size
-- Batch jobs run on a worker thread; the UI stays responsive and can be stopped at any time
+- Batch jobs are orchestrated with asyncio (`jzasync.py`): the event loop runs on its own thread, blocking calls go to a thread pool and the main thread only drains queues; illustration traffic runs in batches of `IMG_CONCURRENCY` (6 by default), and a job can be stopped at any time
 - `build.bat` + `卷帙.spec` build the EXE in one command; numpy / OpenBLAS / AVIF and system DLLs are stripped
 
 ### What was actually tested
 
-The full suite runs before every release; these are the real numbers for v1.6.0M, taken from the
+The full suite runs before every release; these are the real numbers for v1.6.1M, taken from the
 scripts in this repo rather than estimated:
 
 | Suite | What it covers | Result |
 |---|---|---|
-| Core logic | `_test_core.py` — encoding / cleaning / splitting (multi-level chapter trees) / chapter tree / file names / EPUB and TXT export / duplicate fingerprint | 128 checks pass |
-| End-to-end | `_test_flow.py` — scan → clean → split → export, including failure branches and tinted rows | 59 checks pass |
-| Covers | `_test_cover.py` — five built-in styles, same-named images, URL images, EPUB references | 114 checks pass |
-| UI | `_test_ui.py` — character counts, ellipsis, button and dialog state | 40 checks pass |
-| Bilingual | `_test_bilingual.py` — 290 keys × 2 aligned, placeholders and copy lengths | 42 checks pass |
-| Clean parity | `tools/test_clean_parity.py` — every rule diffed across both ends | 53 checks pass |
-| Web core | `tools/test_web_core.mjs` — split (multi-level chapter trees) / clean / script-dedupe / themes / covers / nested EPUB TOC / export logic | 123 checks pass |
-| Browser smoke | `smoke_web_browser.mjs` — a headless browser clicking the real UI, multi-level chapter indentation and EPUB TOC included | 77 checks pass |
+| Core logic | `_test_core.py` — encoding / cleaning (repeated titles, mojibake spans) / splitting (multi-level chapter trees) / chapter tree / file names / EPUB and TXT export / duplicate fingerprint | 212 checks pass |
+| End-to-end | `_test_flow.py` — scan → clean → split → export, including failure branches and tinted rows | 86 checks pass |
+| Covers | `_test_cover.py` — five built-in styles, same-named images, URL images, EPUB references, illustration list | 118 checks pass |
+| UI | `_test_ui.py` — character counts, ellipsis, button and dialog state | 87 checks pass |
+| Bilingual | `_test_bilingual.py` — 290 keys × 2 aligned, placeholders and copy lengths | 43 checks pass |
+| Async layer | `_test_async.py` — event-loop thread, concurrency gate, cross-thread queue and budget cut-off | 26 checks pass |
+| Clean parity | `tools/test_clean_parity.py` — every rule diffed across both ends, plus repeated titles / mojibake spans / chapter-check parity | 66 checks pass |
+| Web core | `tools/test_web_core.mjs` — split (multi-level trees and extra sections) / clean / script-dedupe / themes / covers / nested EPUB TOC / export logic | 153 checks pass |
+| Browser smoke | `smoke_web_browser.mjs` — a headless browser clicking the real UI, including multi-level indentation, jump-to-issue, chapter removal and restore, cleaned-items window and EPUB TOC | 81 checks pass |
 | Real book | the 810k-character sample from v1.5.5, run through both the desktop and the web core — chapter numbering and phantom-chapter check | 81 chapters → 106, no gaps |
 
 Two hard rules that must hold every time:
@@ -507,8 +587,8 @@ For most "I have a few TXT files and want a readable EPUB for my e-reader" jobs,
 no Python, no install. Reach for the desktop EXE only when you need to batch-overwrite original files in place.
 
 **Self-tests passing**:
-- Unit tests: 128 core / 59 end-to-end / 114 covers / 40 UI — all green (details under “What was actually tested”)
-- 77/77 real-browser smoke (Edge headless: init / language / file import / clean / chapters / multi-level chapter indentation / themes / covers / illustrations / export)
+- Unit tests: 212 core / 86 end-to-end / 118 covers / 87 UI / 43 bilingual / 26 async — all green (details under “What was actually tested”)
+- 81/81 real-browser smoke (Edge headless: init / language / file import / clean / cleaned items / chapters / multi-level indentation / jump-to-issue / chapter removal and restore / themes / covers / illustrations / export)
 - 290 keys × 2 in the bilingual dictionary, fully aligned
 
 ---
