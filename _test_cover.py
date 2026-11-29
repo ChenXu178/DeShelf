@@ -595,8 +595,11 @@ check("汇总列出插图张数", "插图：%d 张" % N_IMG in sum_img, True)
 check("汇总逐条写「文件名 ← 链接」",
       bool(re.search(r"^\s*001\.\w+\s+←\s+%s/1\.png$" % re.escape(BASE_URL),
                      sum_img, re.M)), True)
+# 只数「  <文件名>  ←  <链接>」这样的清单行：段首标题「插图：N 张（文件名 ← 原始链接）」
+# 本身也带「←」，按字符统计会把它算进去，永远多一条。
 check("清单条数与下载张数一致",
-      len([ln for ln in sum_img.splitlines() if "←" in ln]), N_IMG)
+      len([ln for ln in sum_img.splitlines()
+           if re.match(r"^\s+\d{3}\.\w+\s+←\s+\S+$", ln)]), N_IMG)
 check("未下载插图时不出这一段",
       "插图：" in jzcore.summary_text([{"title": "无图", "entries": []}]), False)
 

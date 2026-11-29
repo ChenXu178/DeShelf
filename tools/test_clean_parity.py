@@ -63,9 +63,13 @@ EXPECT = [
 
 def run_python(text, rules=None, custom=None):
     st = {}
-    out, removed = jzcore.clean_text(text, rules or RULES, st, custom, want_trace=True)
+    out, removed = jzcore.clean_text(text, rules or RULES, st, custom,
+                                     want_trace=True, want_del=True)
     return {"text": out, "removed": removed, "trimmed": st.get("trimmed", 0),
-            "blank": st.get("blank", 0), "trace": st.get("trace", [])}
+            "blank": st.get("blank", 0), "trace": st.get("trace", []),
+            "dupchap": st.get("dupchap", 0), "dupnum": st.get("dupnum", 0),
+            "mark": sorted([[k, [list(t) for t in v]]
+                            for k, v in (st.get("mark") or {}).items()])}
 
 
 def run_web(text, rules=None, custom=None):
@@ -103,6 +107,26 @@ def run_web_summary(books, opt):
         if r.returncode != 0:
             raise SystemExit("node 执行失败：" + r.stderr.decode("utf-8", "ignore")[:400])
         return r.stdout.decode("utf-8")
+    finally:
+        os.remove(tmp)
+
+
+def run_web_check(titles):
+    """让网页版 Core.checkChapters 对同一批标题出校验结果。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.dirname(here)
+    fd, tmp = tempfile.mkstemp(suffix=".json")
+    os.close(fd)
+    try:
+        io.open(tmp, "w", encoding="utf-8", newline="").write(
+            json.dumps(titles, ensure_ascii=False))
+        r = subprocess.run(
+            ["node", os.path.join(here, "_dump_clean.mjs"), tmp, "--check"],
+            capture_output=True, cwd=root,
+        )
+        if r.returncode != 0:
+            raise SystemExit("node 执行失败：" + r.stderr.decode("utf-8", "ignore")[:400])
+        return json.loads(r.stdout.decode("utf-8"))
     finally:
         os.remove(tmp)
 
@@ -341,6 +365,59 @@ def main():
         None if jd3["text"] == jd3_web["text"] else (jd3["text"][:200], jd3_web["text"][:200]))
     plain = run_python(SIMPLY, jd_rules)
     chk("纯简体文本一字不动", plain["text"].strip("\n") == SIMPLY and plain["removed"] == 0, plain["removed"])
+
+    print("== 1.6.1M 新增清洗规则（桌面 / 网页） ==")
+    dup = "\n".join([
+        "第2章 风起",
+        "第2章 风起",
+        "正文甲。",
+        "第2章 风起",
+        "",
+        "正文乙。",
+    ])
+    dp, dw = run_python(dup, ["dupchap"]), run_web(dup, ["dupchap"])
+    chk("连排重复标题只留第一行",
+        dp["text"] == dw["text"] == "第2章 风起\n正文甲。\n第2章 风起\n\n正文乙。\n", dp["text"])
+    chk("重复标题计数一致", dp["dupchap"] == dw["dupchap"] == 1,
+        (dp["dupchap"], dw["dupchap"]))
+    chk("重复标题明细一致", dp["trace"] == dw["trace"], (dp["trace"], dw["trace"]))
+
+    num = "第2章 第2章 单灵根\n正文。\n"
+    np_, nw = run_python(num, ["dupchap"]), run_web(num, ["dupchap"])
+    chk("标题里连写的同一章号只留一处", np_["text"] == nw["text"] == "第2章 单灵根\n正文。\n",
+        np_["text"])
+    chk("重复序号计数一致", np_["dupnum"] == nw["dupnum"] == 1, (np_["dupnum"], nw["dupnum"]))
+    multi = "第一部 第二卷 第三十一章 起\n正文。\n"
+    mp, mw = run_python(multi, ["dupchap"]), run_web(multi, ["dupchap"])
+    chk("真多级标题一个字不动", mp["text"] == mw["text"] == multi and mp["dupnum"] == 0,
+        (mp["text"], mw["text"]))
+
+    moji = "正文\ufffd继续。\n\ufffd\ufffd\n"
+    jp, jw = run_python(moji, ["moji"]), run_web(moji, ["moji"])
+    chk("乱码只抹命中的字符，行内正文保留",
+        jp["text"] == jw["text"] == "正文继续。\n", (jp["text"], jw["text"]))
+    chk("乱码标红区间一致", jp["mark"] == jw["mark"], (jp["mark"], jw["mark"]))
+    chk("乱码明细一致", jp["trace"] == jw["trace"], (jp["trace"], jw["trace"]))
+
+    ad = "知轩藏书 最新章节 查看详情\n本站长期招收版主\n回目录\n正文。\n"
+    ap, aw = run_python(ad, ["site", "nav"]), run_web(ad, ["site", "nav"])
+    chk("新增广告 / 导航词两端同样删除", ap["text"] == aw["text"] == "正文。\n",
+        (ap["text"], aw["text"]))
+
+    print("== 1.6.1M 章节校验口径（桌面 / 网页） ==")
+    for titles in (
+        ["开篇", "序章", "第1章 a", "第2章 b", "尾声"],
+        ["第1章 a", "第2章 b", "第3章 c", "番外", "第一章 长生", "第二章 于我"],
+        ["第1366章 番外一", "第一章 长生", "第二章 于我", "第1367章 正文"],
+    ):
+        pc = jzcore.check_chapters(titles)
+        wc = run_web_check(titles)
+        same = (pc["marks"] == {int(k): v for k, v in wc["marks"].items()}
+                and pc["levels"] == wc["levels"] and pc["tree"] == wc["tree"]
+                and pc["lv"] == {int(k): v for k, v in wc["lv"].items()}
+                and pc["depths"] == {int(k): v for k, v in wc["depths"].items()})
+        chk("两端校验一致：" + " / ".join(titles[:2]), same,
+            {"py": pc["marks"], "web": wc["marks"]})
 
     print("== 章节正则模板（桌面 / 网页） ==")
     py_tpl = jzcore.CHAP_TPL

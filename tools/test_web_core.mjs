@@ -425,6 +425,17 @@ console.log("== 插图下载（伪造 fetch / Image） ==");
     ok("插图行不被当网址删掉", cleaned.includes('<img src="//cdn.b.com/pic1.jpg">'), cleaned);
     ok("两张图都进 epub", Core.imagesForEpub(pre, cleaned).size === 2,
       [...Core.imagesForEpub(pre, cleaned).keys()]);
+
+    /* 逐条日志回调：开跑通知（done=0）+ 每条链接带 ok / Content-Type / 链接 */
+    const rep = [];
+    r = await Core.fetchImages("图1 https://x.com/1.jpg 死 https://x.com/dead.jpg",
+      { limit: 1, report: (...a) => rep.push(a) });
+    ok("report 开跑只带总数", rep[0] && rep[0][0] === 0 && rep[0][1] === 2, rep[0]);
+    ok("report 逐条：成功带 ctype 与链接",
+      rep[1] && rep[1][0] === 1 && rep[1][3] === true
+      && /image\//.test(rep[1][4]) && /1\.jpg/.test(rep[1][2]), rep[1]);
+    ok("report 逐条：失败也占一行",
+      rep[2] && rep[2][0] === 2 && rep[2][3] === false && /dead\.jpg/.test(rep[2][2]), rep[2]);
   } finally {
     globalThis.fetch = realFetch; globalThis.Image = realImage; globalThis.location = realLoc;
   }
@@ -527,6 +538,88 @@ function zipEntry(u8, name) {
     cover: { data: new Uint8Array(0), name: "cover.jpg", mime: "image/jpeg" },
   });
   ok("空封面字节按无封面处理", zipEntry(zn, "OEBPS/cover.xhtml") === null);
+}
+
+// ---------- 1.6.1M：清洗新规则 / 章节校验口径（与桌面版同源） ----------
+console.log("== 1.6.1M 同步 ==");
+{
+  const ids = Core.RULES.map(r => r.id);
+  ok("规则 15 条且含重复章节标题", ids.length === 15 && ids.includes("dupchap"), ids);
+  ok("重复章节标题默认开", Core.DEFAULT_ON.includes("dupchap"), Core.DEFAULT_ON);
+  ok("乱码规则说明改成「只抹乱码」",
+    /只抹掉/.test(Core.RULES.find(r => r.id === "moji").tip),
+    Core.RULES.find(r => r.id === "moji").tip);
+
+  let r = Core.cleanText("第2章 风起\n第2章 风起\n正文甲。\n第2章 风起\n\n正文乙。\n",
+    ["dupchap"], false, null, null, true);
+  ok("连排重复标题只留第一行",
+    r.text === "第2章 风起\n正文甲。\n第2章 风起\n\n正文乙。\n", JSON.stringify(r.text));
+  ok("重复标题计数与明细",
+    r.dupchap === 1 && r.trace[0] && r.trace[0].kind === "dupchap" && r.trace[0].line === 2,
+    r.trace);
+
+  r = Core.cleanText("第2章 第2章 单灵根\n正文。\n", ["dupchap"], false, null, null, true);
+  ok("标题里连写的同一章号只留一处",
+    r.text === "第2章 单灵根\n正文。\n" && r.dupnum === 1, JSON.stringify(r.text));
+  ok("重复序号明细类型", r.trace[0] && r.trace[0].kind === "dupnum", r.trace);
+
+  r = Core.cleanText("第一部 第二卷 第三十一章\n正文。\n", ["dupchap"]);
+  ok("真多级标题原样保留", r.text === "第一部 第二卷 第三十一章\n正文。\n", JSON.stringify(r.text));
+
+  r = Core.cleanText("正文\uFFFD继续。\n\uFFFD\uFFFD\n", ["moji"], true, null, null, true);
+  ok("乱码只抹命中的字符，行内正文保留", r.text === "正文继续。\n", JSON.stringify(r.text));
+  ok("整行都是乱码才删整行", r.removed === 1, r.removed);
+  const mk = r.mark.get("正文\uFFFD继续。");
+  ok("乱码片段有标红区间", !!mk && mk.length === 1 && mk[0][0] === 2 && mk[0][1] === 3, mk);
+  ok("乱码明细类型", r.trace.some(e => e.kind === "moji"), r.trace);
+
+  r = Core.cleanText("知轩藏书 最新章节 查看详情\n正文。\n", ["site"]);
+  ok("新增广告词命中整行删除", r.text === "正文。\n", JSON.stringify(r.text));
+  r = Core.cleanText("本站长期招收版主\n正文。\n", ["site"]);
+  ok("「本站长期招收」命中", r.text === "正文。\n", JSON.stringify(r.text));
+  r = Core.cleanText("回目录\n正文。\n", ["nav"]);
+  ok("新增翻页导航词", r.text === "正文。\n", JSON.stringify(r.text));
+
+  ok("中文数字：逐位读法",
+    Core.cnToInt("四八二") === 482 && Core.cnToInt("二〇二四") === 2024,
+    [Core.cnToInt("四八二"), Core.cnToInt("二〇二四")]);
+  ok("中文数字：省掉「一」的读法",
+    Core.cnToInt("一百十") === 110 && Core.cnToInt("一百十一") === 111
+    && Core.cnToInt("一千一百十") === 1110 && Core.cnToInt("十一") === 11,
+    [Core.cnToInt("一百十"), Core.cnToInt("一百十一"), Core.cnToInt("一千一百十")]);
+
+  let ck = Core.checkChapters(["开篇", "序章", "第1章 a", "第2章 b", "尾声"]);
+  ok("序章/楔子/尾声无号不报错", ck.bad === 0, ck.marks);
+  ck = Core.checkChapters(["开篇", "第1章 a", "第2章 b", "完本感言", "番外一 小剧场"]);
+  ok("作者感言与独立番外不报错", ck.bad === 0, ck.marks);
+  ck = Core.checkChapters(["第1章 a", "第2章 b", "第3章 c", "番外", "第一章 长生", "第二章 于我"]);
+  ok("番外父节点下的子章节自成一组",
+    ck.bad === 0 && ck.levels === 2 && ck.lv[4] === 1,
+    { bad: ck.bad, levels: ck.levels, lv: ck.lv, depths: ck.depths });
+  ck = Core.checkChapters(["第1366章 番外一", "第一章 长生", "第二章 于我", "第1367章 正文"]);
+  ok("带序号的番外与正文连号", ck.bad === 0 && ck.depths[2] === 2, ck.marks);
+  ck = Core.checkChapters(["第1章 a", "第2章 b", "第一部 风起", "第1章 c", "第2章 d"]);
+  ok("部/卷按全书数量判为外层（不倒挂）",
+    ck.bad === 0 && ck.levels === 2 && ck.depths[4] === 2,
+    { levels: ck.levels, depths: ck.depths });
+
+  const chs = Core.splitChapters("书名：测试\n作者：某人\n\n第1章 开始\n正文。");
+  ok("首章前的内容都算开篇",
+    chs[0].t === "开篇" && chs[0].b === "书名：测试\n作者：某人", chs);
+
+  ok("清理原因：乱码行走规则名", Core.traceReason({ kind: "moji", rule: "moji" }) === "乱码行",
+    Core.traceReason({ kind: "moji", rule: "moji" }));
+  ok("清理原因：重复标题走规则名",
+    Core.traceReason({ kind: "dupchap", rule: "dupchap" }) === "重复章节标题",
+    Core.traceReason({ kind: "dupchap", rule: "dupchap" }));
+
+  const sum = Core.buildCleanSummary(
+    [{ title: "样例", entries: [], images: [["001.jpg", "http://x/1.jpg"]] }], { lang: "zh" });
+  ok("汇总列出插图张数与来源",
+    /插图：1 张/.test(sum) && /001\.jpg\s+←\s+http:\/\/x\/1\.jpg/.test(sum), sum.slice(-180));
+  const sumEn = Core.buildCleanSummary(
+    [{ title: "B", entries: [], images: [["001.jpg", "http://x/1.jpg"]] }], { lang: "en" });
+  ok("英文汇总同样有插图段", /Illustrations: 1/.test(sumEn), sumEn.slice(-180));
 }
 
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);

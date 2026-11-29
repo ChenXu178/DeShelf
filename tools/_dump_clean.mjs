@@ -18,13 +18,22 @@ if (process.argv[3] === "--summary") {
   process.exit(0);
 }
 
+/* 章节树校验：让 Python / Web 两端用同一批标题比对结果 */
+if (process.argv[3] === "--check") {
+  const titles = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+  process.stdout.write(JSON.stringify(Core.checkChapters(titles, "zh")));
+  process.exit(0);
+}
+
 const text = fs.readFileSync(process.argv[2], "utf8");
 const rules = JSON.parse(process.argv[3]);
 const custom = process.argv[4] ? JSON.parse(process.argv[4]) : null;
 const r = Core.cleanText(text, rules, true, custom, null, true);
-const cuts = [];
+const cuts = [], marks = [];
 for (const [k, v] of r.cut) cuts.push([k, v]);
+for (const [k, v] of r.mark) marks.push([k, v]);
 process.stdout.write(JSON.stringify({
   text: r.text, removed: r.removed, trimmed: r.trimmed, cuts,
-  blank: r.blank, trace: r.trace
+  blank: r.blank, trace: r.trace,
+  dupchap: r.dupchap, dupnum: r.dupnum, mark: marks
 }));

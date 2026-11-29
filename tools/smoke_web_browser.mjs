@@ -116,7 +116,7 @@ try {
   // 4. 注入文件入库（等效拖拽）
   const bookText = "书名：《冒烟测试书》\n作者：测试君\n\n序章 引子\n这是序章正文内容。\n\n"
     + "第1章 开端\n请收藏本站 www.example.com\n正文甲第一段。\n"
-    + '<a href="https://example.com">网站</a>\n\n第2章 发展\n上一页\n正文乙第二段。\n\n第3章 终章\n（乱码\uFFFD测试行）\n正文丙第三段，收尾。\n';
+    + '<a href="https://example.com">网站</a>\n\n第2章 发展\n上一页\n正文乙第二段。\n\n终章 大结局\n（乱码\uFFFD测试行）\n正文丙第三段，收尾。\n';
   r = await evalv(`(async () => {
     const f = new File([${JSON.stringify(bookText)}], "冒烟测试书.txt", {type:"text/plain"});
     await window.dropFilesToLib([f], false);
@@ -133,7 +133,10 @@ try {
     const vis = rid => { const e=q(rid); return !!e && e.style.display!=='none'; };
     const dis = rid => { const e=q(rid); return !!e && e.querySelector('input').disabled; };
     const flip = (rid,v) => { const i=q(rid).querySelector('input'); i.checked=v; i.dispatchEvent(new Event('change')); };
-    const out = {visKeep:vis('imgkeep'), visChk:vis('imgcheck'), disChk:dis('imgcheck')};
+    const out = {visKeep:vis('imgkeep'), visChk:vis('imgcheck'), disChk:dis('imgcheck'),
+      n:document.querySelectorAll('.rule[data-rid]').length,
+      dupOn:document.querySelector('.rule[data-rid="dupchap"] input').checked,
+      dupText:document.querySelector('.rule[data-rid="dupchap"] .t').textContent};
     flip('url',false);
     out.hidden = !vis('imgkeep') && !vis('imgcheck');
     flip('url',true);
@@ -146,6 +149,9 @@ try {
   ok("插图两条可见、校验默认禁用", r.val && r.val.visKeep && r.val.visChk && r.val.disChk, JSON.stringify(r.err || r.val));
   ok("取消「含网址的行」后两条隐藏", r.val && r.val.hidden, JSON.stringify(r.err || r.val));
   ok("勾「保留插图链接」后校验可勾、取消后复位禁用", r.val && r.val.enabled && r.val.disBack, JSON.stringify(r.err || r.val));
+  ok("清洗规则共 15 条，重复章节标题默认勾选",
+    r.val && r.val.n === 15 && r.val.dupOn === true && /重复章节标题/.test(r.val.dupText),
+    JSON.stringify(r.err || r.val));
 
   // 5. 清洗预览（需先载入所选书文本）
   r = await evalv(`(async () => {
@@ -162,6 +168,22 @@ try {
      r.val && /<span class="del">&lt;a href=/.test(r.val.leftHtml)
        && /<\/span>网站<span class="del">&lt;\/a&gt;<\/span>/.test(r.val.leftHtml),
      (r.val && r.val.leftHtml || "").slice(0, 300));
+
+  // 5b. 「已清洗内容」窗口：原文行号 / 规则 / 类型 / 内容四列 + 明细行
+  r = await evalv(`(async () => {
+    document.getElementById('btnCleanList').click();
+    await new Promise(r2=>setTimeout(r2,800));
+    const dlg=document.querySelector('.dlg');
+    const out={open:!!dlg,
+      rows:dlg?dlg.querySelectorAll('.tbl tr').length:0,
+      cols:dlg?[...dlg.querySelectorAll('.tbl th')].map(x=>x.textContent):[],
+      head:(dlg&&dlg.querySelector('.db .hint'))?dlg.querySelector('.db .hint').textContent:''};
+    if(dlg)dlg.querySelector('.x').click();
+    return out;
+  })()`);
+  ok("已清洗内容窗口：四列 + 明细行",
+    r.val && r.val.open && r.val.cols.length === 4 && r.val.rows >= 2
+    && /条清理记录/.test(r.val.head), JSON.stringify(r.err || r.val));
 
   // 6. 应用清洗（带异常栈诊断）
   r = await evalv(`(async () => {
@@ -214,28 +236,54 @@ try {
   })()`);
   console.log("  · 分章诊断:", JSON.stringify(dbg.val||dbg.err, null, 1));
   ok("分章 select 有书", dbg.val && dbg.val.n === 1 && dbg.val.selVal === "0", JSON.stringify(dbg.val||dbg.err));
-  // 样本含「书名/作者」元信息行：v1.4.0 起纯元信息的「开篇」不再单独成章，
-  // 所以这里是 4 章、首章就是正文第一个标题（与桌面版 python 行为一致）
-  ok("分章识别出 4 章", dbg.val && dbg.val.chs === 4, JSON.stringify(dbg.val));
+  // 1.6.1M 起「首章之前的内容都算开篇」：书名/作者单独成一章（与桌面版 python 一致），
+  // 无号的「终章 大结局」报序号提取失败。
+  ok("分章识别出 5 章（含开篇）", dbg.val && dbg.val.chs === 5, JSON.stringify(dbg.val));
   let titles = await evalv(`window._lastTry ? window._lastTry.chs.map(c=>c.t) : []`);
-  ok("首章是正文标题而非开篇", titles.val && titles.val[0] === "序章 引子", JSON.stringify(titles.val));
-  ok("含序章与第3章", titles.val && titles.val.includes("序章 引子") && titles.val.includes("第3章 终章"), JSON.stringify(titles.val));
+  ok("首章是开篇（首章前的内容都收进来）", titles.val && titles.val[0] === "开篇", JSON.stringify(titles.val));
+  ok("含序章与终章", titles.val && titles.val.includes("序章 引子") && titles.val.includes("终章 大结局"), JSON.stringify(titles.val));
 
   // 7b2. 章节树校验栏：无序号章标红、正常章显示「正常」、底部带异常计数
   r = await evalv(`(() => {
     const rows = Array.from(document.querySelectorAll('#chapList .ch'));
     const cell = n => (rows[n-1] ? rows[n-1].querySelector('.ck') : null);
+    const badRows = rows.filter(x=>x.classList.contains('bad'));
     return {n:rows.length,
-      bad:document.querySelectorAll('#chapList .ch.bad').length,
+      bad:badRows.length,
       first:cell(1) ? cell(1).textContent : '',
       second:cell(2) ? cell(2).textContent : '',
+      badText:badRows[0] ? badRows[0].querySelector('.ck').textContent : '',
       info:document.querySelector('#chapInfo').textContent};
   })()`);
-  ok("校验栏每行都有结果", r.val && r.val.n === 4 && r.val.second !== '', JSON.stringify(r.err || r.val));
+  ok("校验栏每行都有结果", r.val && r.val.n === 5 && r.val.second !== '', JSON.stringify(r.err || r.val));
   ok("无序号章报序号提取失败并标红",
-    r.val && /序号提取失败/.test(r.val.first) && r.val.bad === 1, JSON.stringify(r.val));
+    r.val && /序号提取失败/.test(r.val.badText) && r.val.bad === 1, JSON.stringify(r.val));
   ok("正常章显示「正常」、底部带异常计数",
-    r.val && r.val.second === '正常' && /校验异常 1/.test(r.val.info), JSON.stringify(r.val));
+    r.val && r.val.first === '正常' && r.val.second === '正常'
+    && /校验异常 1/.test(r.val.info), JSON.stringify(r.val));
+
+  // 7b3. 跳转异常位置 / 从目录删章 / 一键恢复
+  r = await evalv(`(() => {
+    const jump=document.getElementById('btnChapJump');
+    const jumpDisabled=jump.disabled;
+    jump.click();
+    const jumped=document.querySelectorAll('#chapList .ch.jump').length;
+    const isBad=!!document.querySelector('#chapList .ch.jump.bad');
+    const before=document.querySelectorAll('#chapList .ch').length;
+    document.querySelector('#chapList .ch .delx').click();
+    const after=document.querySelectorAll('#chapList .ch').length;
+    const delInfo=document.querySelector('#chapDelInfo').textContent;
+    document.getElementById('btnChapUndo').click();
+    const back=document.querySelectorAll('#chapList .ch').length;
+    return {jumpDisabled:jumpDisabled, jumped:jumped, isBad:isBad,
+      before:before, after:after, back:back, delInfo:delInfo};
+  })()`);
+  ok("跳转异常位置：红行逐个跳并高亮",
+    r.val && r.val.jumpDisabled === false && r.val.jumped === 1 && r.val.isBad,
+    JSON.stringify(r.err || r.val));
+  ok("从目录删章后少一条、正文并入邻章，可一键恢复",
+    r.val && r.val.before === 5 && r.val.after === 4 && r.val.back === 5
+    && /已从目录去掉 1 章/.test(r.val.delInfo), JSON.stringify(r.val));
 
   if (dbg.val && dbg.val.chs > 0) {
     await evalv(`window.applyChapters()`);
@@ -277,7 +325,7 @@ try {
       head:document.querySelector('#chapList .ch .ck') ? document.querySelector('#chapList .ch .ck').textContent : ''};
   })()`);
   ok("双击批量行 → 切到该书单本试分",
-    r.val && r.val.bk === 0 && r.val.rows === 4 && r.val.sel === "0", JSON.stringify(r.err || r.val));
+    r.val && r.val.bk === 0 && r.val.rows === 5 && r.val.sel === "0", JSON.stringify(r.err || r.val));
   ok("双击后回到章节明细（校验列仍在）",
     r.val && /识别|chapters found/.test(r.val.info) && r.val.head !== '', JSON.stringify(r.val));
 
@@ -709,20 +757,24 @@ try {
   ok("勾回 EPUB 后恢复可编辑",
     r.val && r.val.on[0] === false && r.val.on[1] === false, JSON.stringify(r.val));
 
-  // 8g. 运行日志：插图下载进度原地刷新（几百张图也只占一行）
+  // 8g. 运行日志：插图改成「开跑一行 + 每条链接一行」（含 ✗ 跳过与 Content-Type）
   r = await evalv(`(() => {
-    log('──进度测试开始──');
-    logProgress('插图下载中 1/3');
-    logProgress('插图下载中 2/3');
-    logProgress('插图下载中 3/3');
-    const lines=logBox.textContent.split('\\n').filter(x=>x.indexOf('插图下载中')>=0);
-    log('──进度测试结束──');
-    return {n:lines.length,last:lines[0]||'',
-      ended:logBox.textContent.indexOf('──进度测试结束──')>=0,
-      after:logBox.textContent.split('\\n').filter(x=>x.indexOf('插图下载中')>=0).length};
+    log('──插图日志测试开始──');
+    const rep=imgReport('测试书');
+    rep(0,3,'',true,'','');
+    rep(1,3,'http://x/1.png',true,'image/png','');
+    rep(2,3,'http://x/2.png',false,'text/html','');
+    rep(3,3,'http://x/3.png',true,'image/jpeg','');
+    const lines=logBox.textContent.split('\\n')
+      .filter(x=>x.indexOf('条候选链接')>=0||/\\[\\d\\/3\\]/.test(x));
+    log('──插图日志测试结束──');
+    return {n:lines.length,all:lines,
+      ended:logBox.textContent.indexOf('──插图日志测试结束──')>=0};
   })()`);
-  ok("运行日志：插图进度只占一行且走到最后一张", r.val && r.val.n === 1
-    && /3\/3/.test(r.val.last) && r.val.after === 1 && r.val.ended,
+  ok("运行日志：插图开跑一行 + 每条链接一行（含 ✗ 跳过）",
+    r.val && r.val.n === 4 && /共 3 条候选链接/.test(r.val.all[0])
+    && r.val.all.some(x=>/✓ 图片/.test(x)) && r.val.all.some(x=>/✗ 跳过/.test(x))
+    && /image\/jpeg/.test(r.val.all[3]) && r.val.ended,
     JSON.stringify(r.err || r.val));
 
   // 8h. 多级章节（部/卷/章）：拆成独立条目，列表按层级缩进
