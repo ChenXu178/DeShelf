@@ -15,7 +15,6 @@ import queue
 import re
 import subprocess
 import tempfile
-import threading
 import time
 import traceback
 from collections import Counter
@@ -32,6 +31,7 @@ try:  # 主题缩略图要平滑缩放；没有 Pillow 也能跑（整数抽样�
 except Exception:
     _PILImage = None
 
+import jzasync
 import jzcore
 
 APP_CN = jzcore.APP_CN
@@ -634,6 +634,7 @@ TEXTS = {
         "log_idx_stale": "，{0} 本已失效建议重新扫描",
         "log_idx_missing": "提示：索引中有 {0} 个文件已不存在，建议点「重新扫描」。",
         "st_scan_done": "扫描完成：{0} / {1} 本",
+        "st_chap_read": "正在读取《{0}》…",
         "log_scan_done": "扫描完成，共 {0} 本。{1}",
         "log_stopped": "（已停止）",
         "log_run_done": "处理完成：成功 {0} 本，失败 {1} 本",
@@ -650,6 +651,7 @@ TEXTS = {
         "log_img_save": "  插图已保存 {0} 张 → {1}",
         "log_img_skip": "  另有 {0} 条链接不是图片或打不开，已跳过",
         "log_img_fail": "  插图下载失败：{0}",
+        "log_img_timeout": "插图任务整体超时：已处理 {0}/{1} 条，剩余跳过（网络恢复后重跑即可）",
         "log_summary_ok": "清洗内容汇总已写入 {0}（{1} 本 · {2} 条 · 删除空行 {3} 行）",
         "log_summary_fail": "清洗内容汇总写入失败：{0}",
         "log_summary_noout": "未设置输出目录，已跳过清洗内容汇总",
@@ -690,6 +692,7 @@ TEXTS = {
         "log_imgchk_bad": "[{0}/{1}] ✗ 非图片或已失效 · {2} · {3}",
         "log_imgchk_done": "插图链接校验完成：{0} 条中 {1} 条是图片",
         "log_preview_fail": "预览失败：{0}",
+        "log_task_fail": "后台任务 {0} 出错：{1}",
         # CSV
         "csv_hdr": "书名,作者,字数,编码,大小,相对路径",
         "csv_name": "书单.csv", "csv_type": "CSV 文件",
@@ -972,6 +975,7 @@ TEXTS = {
         "log_idx_stale": ", {0} stale — rescan advised",
         "log_idx_missing": "{0} files in the index no longer exist — click \u201cRescan\u201d.",
         "st_scan_done": "Scan done: {0}/{1}",
+        "st_chap_read": "Reading {0}…",
         "log_scan_done": "Scan finished: {0} books.{1}",
         "log_stopped": " (stopped)",
         "log_run_done": "Done: {0} ok, {1} failed",
@@ -988,6 +992,8 @@ TEXTS = {
         "log_img_save": "  {0} illustration(s) saved to {1}",
         "log_img_skip": "  {0} link(s) were not images or unreachable — skipped",
         "log_img_fail": "  Illustration download failed: {0}",
+        "log_img_timeout": "Image task timed out: {0}/{1} processed, the rest skipped "
+                           "(rerun when the network recovers)",
         "log_summary_ok": "Cleanup summary written to {0} ({1} book(s) · {2} record(s) · "
                           "{3} blank line(s) removed)",
         "log_summary_fail": "Cannot write the cleanup summary: {0}",
@@ -1022,6 +1028,7 @@ TEXTS = {
         "log_imgchk_bad": "[{0}/{1}] \u2717 not an image / dead link \u00b7 {2} \u00b7 {3}",
         "log_imgchk_done": "Illustration links checked: {1} of {0} are images",
         "log_preview_fail": "Preview failed: {0}",
+        "log_task_fail": "Background task {0} failed: {1}",
         "csv_hdr": "Title,Author,Chars,Encoding,Size,Path",
         "csv_name": "library_list.csv", "csv_type": "CSV files",
         "about_title": "About %s %s",
@@ -1508,7 +1515,7 @@ class ThemePicker:
 
     右侧读同名的 .png（tools/gen_theme_previews.py 生成），窗口一开就是成品；
     固定两列、尺寸不写死：窗口拉宽，缩略图跟着变宽，左栏大图按可用空间等比放大。
-    左侧大图才在选中时交给后台线程现渲（渲过就缓存），所以点开不假死，
+    左侧大图才在选中时交给后台协程现渲（渲过就缓存），所以点开不假死，
     快速连点也只保留最后一次的结果。
     """
 
@@ -1535,7 +1542,9 @@ class ThemePicker:
         self._drag = None  # 拖分隔条时的起点 (x_root, 左栏宽)
         self._grid_job = None  # 拖动停顿后跟右栏尺寸的定时器
         self._warned = False  # 没装浏览器的提示只弹一次
-        self._jobs = queue.Queue()
+        self._runner = jzasync.get_runner()
+        # 渲染任务：主线程 put、协程 await get，跨线程安全
+        self._jobs = self._runner.make_queue()
         self._done = queue.Queue()
         self._seq = 0
         self._dead = False
@@ -1546,7 +1555,7 @@ class ThemePicker:
             t = jzcore.load_theme(current)
             if t is not None:
                 self._add_card(t)
-        threading.Thread(target=self._worker, daemon=True).start()
+        self._runner.submit(self._worker())
         self._select(current)
 
     # -------------------------------------------------------- 界面
@@ -2024,11 +2033,15 @@ class ThemePicker:
         # 按当前视口现渲一张，显示时再缩放到左栏大小
         self._jobs.put((tid, t["css"], tuple(self._vp), self._seq))
 
-    def _worker(self):
-        """后台渲染线程：渲左侧大图；同一套 CSS 渲过就命中缓存，不启浏览器。"""
+    async def _worker(self):
+        """后台渲染协程：渲左侧大图；同一套 CSS 渲过就命中缓存，不启浏览器。
+
+        screenshot 内部是启动浏览器 + 等它出图（子进程 + 阻塞 IO），整段丢线程池，
+        事件循环与界面都不被它挂住。
+        """
         hti = None
         while True:
-            item = self._jobs.get()
+            item = await self._jobs.get()
             if item is None:  # 窗口已关
                 break
             tid, css, size, seq = item
@@ -2044,9 +2057,14 @@ class ThemePicker:
                 else:
                     if hti is None:
                         hti = jzcore.make_renderer(os.path.dirname(cached))
-                    path = hti.screenshot(html_str=html,
-                                          save_as=os.path.basename(cached),
-                                          size=size)[0]
+                    shot = hti.screenshot
+
+                    def _render():
+                        return shot(html_str=html,
+                                    save_as=os.path.basename(cached),
+                                    size=size)[0]
+
+                    path = await jzasync.run_sync(_render)
             except jzcore.NoBrowser:
                 nobrowser = True  # 交给界面弹窗提示，不抛异常
             except Exception as e:
@@ -2162,7 +2180,7 @@ class ThemePicker:
 class CoverPicker:
     """导出封面设置窗：网格列出本次要导出的书，右键逐本换封面。
 
-    打开先逐本准备封面（后台线程算一张贴一张，几百本也不会把界面冻住）：
+    打开先逐本准备封面（后台协程算一张贴一张，几百本也不会把界面冻住）：
     用户挑过的图 / 下载来的图优先，其次是同名本地图，都没有就按内置风格现画。
     右键菜单三项：「选择封面图片」挑本地图，只把 prepare_cover_image 的结果
     留在内存里；「下载网络封面」填链接自动下载，转成 JPEG 后按书籍文件名存进
@@ -2193,12 +2211,15 @@ class CoverPicker:
         self._thumb = (px(COVER_THUMB_W), px(COVER_THUMB_H))
         self._card_w = self._thumb[0] + 2 * px(COVER_CARD_PAD)
         self._cols = 0
-        self._tasks = queue.Queue()  # 待出封面的书：(批次, 序号, 强制风格)
-        self._q = queue.Queue()  # 后台线程算好的封面
-        self._dlq = queue.Queue()  # 后台线程下载回来的封面
+        self._runner = jzasync.get_runner()
+        # 待出封面的书：(批次, 序号, 强制风格)。主线程 put、协程 await get
+        self._tasks = self._runner.make_queue()
+        self._q = queue.Queue()  # 协程算好的封面 → 主线程
+        self._dlq = queue.Queue()  # 协程下载回来的封面 → 主线程
+        self._nq = queue.Queue()  # 协程要在主线程做的零碎事（提示、改状态栏）
         self._dead = False
         self._build(parent)
-        threading.Thread(target=self._worker, daemon=True).start()
+        self._runner.submit(self._worker())
         for i in range(len(self.books)):
             self._tasks.put((0, i, None))
         self._poll()
@@ -2313,18 +2334,23 @@ class CoverPicker:
             pass
 
     # -------------------------------------------------------- 自动封面
-    def _worker(self):
-        """后台线程：按任务队列逐本出封面（打开时排一轮，换风格再排一轮）。"""
+    async def _worker(self):
+        """协程：按任务队列逐本出封面（打开时排一轮，换风格再排一轮）。
+
+        每本都要扫同名图、读图、PIL 编码，这段阻塞活整段丢线程池；
+        协程只负责排队、作废旧批次，再把结果塞回主线程。
+        """
         while not self._dead:
-            try:
-                gen, i, style = self._tasks.get(timeout=0.1)
-            except queue.Empty:
-                continue
-            if self._dead:
+            item = await self._tasks.get()
+            if item is None or self._dead:   # 窗口关了：收工
                 return
+            gen, i, style = item
             if gen < self._gen:  # 已被后来的「统一换风格」作废
                 continue
-            self._q.put((gen, i, self._prepare(i, style)))
+            got = await jzasync.run_sync(self._prepare, i, style)
+            if self._dead:
+                return
+            self._q.put((gen, i, got))
 
     def _prepare(self, i, style):
         """算一本书这次该用的封面，返回 (封面元组, 来源, 内置风格)。
@@ -2402,9 +2428,19 @@ class CoverPicker:
         except queue.Empty:
             pass
         try:
+            while True:
+                fn, args, kwargs = self._nq.get_nowait()
+                fn(*args, **kwargs)
+        except queue.Empty:
+            pass
+        try:
             self._win.after(80, self._poll)
         except tk.TclError:
             pass
+
+    def _ui(self, fn, *args, **kwargs):
+        """协程回主线程做事（弹提示、改状态栏）：塞进队列由 _poll 执行。"""
+        self._nq.put((fn, args, kwargs))
 
     def _show(self, i, got):
         """自动封面到位：有图就贴，没有（没装 Pillow 又找不到同名图）写「无封面」。"""
@@ -2473,22 +2509,30 @@ class CoverPicker:
             jzcore.cover_style_name(sid, self.lang)))
 
     def set_default(self, i, sid):
-        """右键给这一本换内置封面：只改这一本，不动其他书。"""
+        """右键给这一本换内置封面：只改这一本，不动其他书。
+
+        PIL 画一张要几十到几百毫秒，丢后台协程画，画好由 _poll 贴到卡片上。
+        """
         if not self._can_set_default(i):
             return
-        got = self._make_default(self.books[i], sid)
-        if not got:
-            return
         key = _book_key(self.books[i].get("path"))
-        self.pins[key] = sid
+        self.pins[key] = sid          # 先记下来：之后统一换风格按它重画
         self._origin[i] = "builtin"
-        self._set_cover(i, got)
         self._status.configure(text=self.S["cover_style_one"].format(
             jzcore.cover_style_name(sid, self.lang)))
+        self._runner.submit(self._default_cover_job(i, sid))
+
+    async def _default_cover_job(self, i, sid):
+        got = await jzasync.run_sync(self._make_default, self.books[i], sid)
+        self._q.put((self._gen, i, (got, "builtin", sid)))
 
     # -------------------------------------------------------- 换封面
     def pick_image(self, i):
-        """从本地挑一张图：只转格式留在内存里，不往磁盘写文件。"""
+        """从本地挑一张图：只转格式留在内存里，不往磁盘写文件。
+
+        选图后要解码 + 缩放 + 转 JPEG（大照片能到一两秒），放后台协程做，
+        选完窗口照样可以点别的。
+        """
         S = self.S
         # 只列常见图片格式：选到别的文件也读不出来，不如直接把范围框死
         path = filedialog.askopenfilename(
@@ -2497,13 +2541,17 @@ class CoverPicker:
                         "*.jpg *.jpeg *.png *.gif *.webp *.bmp")])
         if not path:
             return
-        got = jzcore.prepare_cover_image(path)
+        self._runner.submit(self._pick_image_job(i, path))
+
+    async def _pick_image_job(self, i, path):
+        S = self.S
+        got = await jzasync.run_sync(jzcore.prepare_cover_image, path)
         if not got:
-            messagebox.showwarning(S["d_warn"], S["cover_pick_fail"],
-                                   parent=self._win)
+            self._ui(messagebox.showwarning, S["d_warn"], S["cover_pick_fail"])
+            self._ui(self._status.configure, text="")
             return
-        self._set_user_cover(i, got)
-        self._status.configure(text=os.path.basename(path))
+        self._q.put((self._gen, i, (got, "user", None)))
+        self._ui(self._status.configure, text=os.path.basename(path))
 
     def download(self, i):
         """下载网络封面：先要链接，确认后下载、转 JPEG，按书籍文件名存进导出目录。"""
@@ -2517,12 +2565,12 @@ class CoverPicker:
             return
         dest = self._cover_dest(self.books[i])
         self._status.configure(text=S["cover_dl_wait"])
-        threading.Thread(target=self._dl_worker, args=(i, url, dest),
-                         daemon=True).start()
+        self._runner.submit(self._dl_worker(i, url, dest))
 
-    def _dl_worker(self, i, url, dest):
+    async def _dl_worker(self, i, url, dest):
+        """协程：下载 + 转 JPEG + 写盘（都在线程池里），结果回主线程贴卡片。"""
         try:
-            got = jzcore.download_cover_image(url, dest)
+            got = await jzcore.download_cover_image_async(url, dest)
         except Exception:
             got = None
         self._dlq.put((i, got, dest))
@@ -2627,6 +2675,7 @@ class CoverPicker:
 
     def _close(self):
         self._dead = True
+        self._tasks.put(None)  # 让出封面协程收工
         try:
             self._win.destroy()
         except tk.TclError:
@@ -2640,6 +2689,7 @@ class CoverPicker:
             pass
         finally:
             self._dead = True
+            self._tasks.put(None)
         return self.result
 
 
@@ -3293,7 +3343,11 @@ class App:
         self.q = queue.Queue()
         self.busy = False
         self.cancel = False
-        # 后台线程改了书籍字典（分章规则 / 删章）需要落盘索引的标记
+        # 后台任务统一跑在这个事件循环线程上（见 jzasync.AsyncRunner）：
+        # 扫描 / 清洗 / 分章 / 导出 / 插图联网都是协程，阻塞调用在线程池里做。
+        self.runner = jzasync.get_runner()
+        self._task = None       # 当前在跑的那个 Future（同一时刻只允许一个批量任务）
+        # 后台任务改了书籍字典（分章规则 / 删章）需要落盘索引的标记
         self._idx_dirty = False
         self.cfg = jzcore.load_config()
         self.lang = pick_lang()
@@ -3815,10 +3869,19 @@ class App:
         self.txt_before.tag_configure("del", foreground=RED)
 
     def _mk_text(self, parent, title):
+        """「清洗前 / 清洗后」两栏共用的正文框。
+
+        wrap="word"：长行自动折到下一行，不横向溢出、也不会被窗口边缘截掉。
+        - 中文没有空格，Tk 按字折行，整行能填满；
+        - 英文在词边界折，不会把单词从中间劈开；
+        - 长串不可断的（推广网址、base64 图片名）放不下时按字符折，照样不出边框。
+        折行位置跟着控件宽度走：窗口一拉伸/缩窄，Text 自己重新排版，两栏完全一致
+        （两栏都由本函数创建，样式与换行设置不可能走偏），所以只留纵向滚动条。
+        """
         f = ttk.LabelFrame(parent, text=title, style="Card.TLabelframe")
         f.pack(side="left", fill="both", expand=True, padx=px(2))
         # width 必须给小值：pack 按顺序满足请求宽度，80 字符会吃满空间导致两栏不等分
-        t = tk.Text(f, wrap="none", font=MONO, width=30, height=10, bg="#FFFFFF",
+        t = tk.Text(f, wrap="word", font=MONO, width=30, height=10, bg="#FFFFFF",
                     relief="flat", borderwidth=0, highlightthickness=1,
                     highlightbackground=LINE, highlightcolor=BLUE)
         sb = ttk.Scrollbar(f, orient="vertical", command=t.yview)
@@ -4306,6 +4369,33 @@ class App:
                   padding=(px(2), 0)).pack(fill="x")
 
     # ------------------------------------------------------------ 基础操作
+    def run_bg(self, coro, label=""):
+        """把协程投给后台事件循环，立刻返回 Future（界面不等待结果）。
+
+        改造前这里是 threading.Thread(target=worker).start()。现在任务跑在
+        jzasync.AsyncRunner 的事件循环线程上：真正的阻塞调用在线程池里做，
+        协程本身只做编排，多本书、多张图的并发不用额外开线程。
+
+        任务自己负责往队列里塞 ("done", ...)（都写在 try/finally 里），
+        这里只兜底：漏网的异常写进日志，界面不会一直卡在「忙碌」状态。
+        """
+        fut = self.runner.submit(coro)
+
+        def _failed(f):
+            if f.cancelled():
+                return
+            err = f.exception()
+            if err is None:
+                return
+            try:
+                self.q.put(("log", self.S["log_task_fail"].format(label or "-", err)))
+            except Exception:
+                pass
+
+        fut.add_done_callback(_failed)
+        self._task = fut
+        return fut
+
     def log(self, msg):
         self.q.put(("log", msg))
 
@@ -4356,16 +4446,31 @@ class App:
                         self.status_var.set(label)
                 elif kind == "done":
                     self.on_done(payload)
+                elif kind == "call":
+                    # 后台协程算完了：它把「必须回主线程做的那一步」放进来
+                    # （开弹窗、填表格、弹提示），这里统一执行。
+                    fn, args, kwargs = payload
+                    try:
+                        fn(*args, **kwargs)
+                    except Exception as e:      # 回调出错也不能让轮询停摆
+                        self.log(self.S["log_task_fail"].format("ui", e))
         except queue.Empty:
             pass
         self.root.after(80, self.poll)
+
+    def ui_call(self, fn, *args):
+        """协程里调用：把「必须在主线程做」的事交回 poll() 执行（开窗/填表/弹提示）。
+
+        直接在工作线程里碰 tk 会抛 RuntimeError，所以后台算完一律走这里回主线程。
+        """
+        self.q.put(("call", (fn, args, {})))
 
     def set_busy(self, busy):
         self.busy = busy
         self.btn_stop.configure(state="normal" if busy else "disabled")
         self.btn_go.configure(state="disabled" if busy else "normal")
         # 分章页按钮同步禁用：批量试分/分章与导出、清洗共用同一套后台任务与「停止」
-        # 「预览效果」也在里面：预览期间（含插图链接联网校验）再点一次不该叠一个线程
+        # 「预览效果」也在里面：预览期间（含插图链接联网校验）再点一次不该叠一个任务
         for b in (getattr(self, "btn_preview", None),
                   getattr(self, "btn_chap_try", None), getattr(self, "btn_chap_all", None),
                   getattr(self, "btn_chap_tree", None)):
@@ -4429,6 +4534,11 @@ class App:
         # 全局分章规则 / 删章记录改过但还没落盘（比如只改了规则没试分）就补一次
         if self._idx_dirty:
             self._save_books_index()
+        # 关窗前收尾事件循环：取消在跑的任务 → 等它们的 finally 跑完（在写的
+        # epub/txt 不会留半截）→ 关线程池。必须在 destroy 之前做，否则
+        # 协程里再往队列塞事件就没人消费了。
+        self.cancel = True
+        jzasync.shutdown_runner()
         self.root.destroy()
 
     def pick_dir(self):
@@ -4761,12 +4871,23 @@ class App:
         self.add_files(list(ps))
 
     def add_files(self, paths):
+        """单独添加若干 txt（主线程入口）。
+
+        改造前这一步在 GUI 线程里直接 scan_file（读整本 + 算 md5），选十几本大书
+        就要卡好几秒；现在读盘交给协程，书条目经队列回主线程贴表，
+        收尾（去重着色、落盘索引、状态栏）统一在 on_done 里做。
+        """
         S = self.S
         root = self.dir_var.get().strip()
         if not root or not os.path.isdir(root):
             root = os.path.dirname(os.path.abspath(paths[0]))
             self.dir_var.set(root)
             self.log(S["log_root_fallback"].format(root))
+        self.run_bg(self._add_files(list(paths), root), "add")
+
+    async def _add_files(self, paths, root):
+        """协程：逐个 scan_file（线程池里读盘），结果只往队列塞事件。"""
+        S = self.S
         have = set()
         for b in self.books:
             try:
@@ -4774,28 +4895,25 @@ class App:
             except KeyError:
                 pass
         added = skipped = 0
-        for p in paths:
-            ap = os.path.abspath(p)
-            if os.path.normcase(ap) in have:
-                skipped += 1
-                continue
-            try:
-                info = jzcore.scan_file(ap)
-            except Exception as e:
-                self.log(S["log_skip"].format(os.path.basename(p), e))
-                skipped += 1
-                continue
-            info["rel"] = os.path.relpath(ap, root)
-            info["sel"] = True
-            self.add_book(info)
-            have.add(os.path.normcase(ap))
-            added += 1
-        if added:
-            self.mark_dup()
-            self.save_index_now(root)
-        self.log(S["log_add_files"].format(added, skipped))
-        extra = S["log_add_skip_only"].format(skipped) if skipped and not added else ""
-        self.status_var.set(S["st_add_files"].format(added, extra))
+        try:
+            for p in paths:
+                ap = os.path.abspath(p)
+                if os.path.normcase(ap) in have:
+                    skipped += 1
+                    continue
+                try:
+                    info = await jzcore.scan_file_async(ap)
+                except Exception as e:
+                    self.q.put(("log", S["log_skip"].format(os.path.basename(p), e)))
+                    skipped += 1
+                    continue
+                info["rel"] = os.path.relpath(ap, root)
+                info["sel"] = True
+                self.q.put(("book", info))     # 主线程 poll() → add_book
+                have.add(os.path.normcase(ap))
+                added += 1
+        finally:
+            self.q.put(("done", ("add", root, added, skipped)))
 
     def save_index_now(self, root):
         """立刻落盘索引：手动添加/删除书籍后，下次打开不用重扫也能看到。
@@ -4829,7 +4947,7 @@ class App:
         self.set_busy(True)
         self.cancel = False
         self.log(S["log_scan_start"].format(d))
-        threading.Thread(target=self.scan_worker, args=(d,), daemon=True).start()
+        self.run_bg(self.scan_worker(d), "scan")
 
     def clear_books(self):
         self.books = []
@@ -4837,30 +4955,33 @@ class App:
             self.tv.delete(i)
         self.refresh_info()
 
-    def scan_worker(self, root):
+    async def scan_worker(self, root):
+        """扫描目录：os.walk 与每本书的 scan_file 都在线程池里跑。
+
+        结果照旧只往队列塞 ("log"/"book"/"prog")，主线程 poll() 消费；
+        ("done", ...) 写在 finally 里，协程就算半路出错也不会把界面钉在忙碌态。
+        """
         S = self.S
-        files = []
-        for dp, _dn, fn in os.walk(root):
-            for f in fn:
-                if f.lower().endswith((".txt", ".text")):
-                    files.append(os.path.join(dp, f))
-        files.sort()
-        total = len(files)
-        self.q.put(("log", S["log_found"].format(total)))
         got = 0
-        for i, p in enumerate(files, 1):
-            if self.cancel:
-                break
-            try:
-                info = jzcore.scan_file(p)
-                info["rel"] = os.path.relpath(p, root)
-                self.q.put(("book", info))
-                got += 1
-            except Exception as e:
-                self.q.put(("log", S["log_skip"].format(os.path.basename(p), e)))
-            if i % 5 == 0 or i == total:
-                self.q.put(("prog", (i, total, S["prog_scan"].format(i, total))))
-        self.q.put(("done", ("scan", root, got, total)))
+        total = 0
+        try:
+            files = await jzcore.text_files_under_async(root)
+            total = len(files)
+            self.q.put(("log", S["log_found"].format(total)))
+            for i, p in enumerate(files, 1):
+                if self.cancel:
+                    break
+                try:
+                    info = await jzcore.scan_file_async(p)
+                    info["rel"] = os.path.relpath(p, root)
+                    self.q.put(("book", info))
+                    got += 1
+                except Exception as e:
+                    self.q.put(("log", S["log_skip"].format(os.path.basename(p), e)))
+                if i % 5 == 0 or i == total:
+                    self.q.put(("prog", (i, total, S["prog_scan"].format(i, total))))
+        finally:
+            self.q.put(("done", ("scan", root, got, total)))
 
     def load_index(self, root):
         S = self.S
@@ -4922,6 +5043,15 @@ class App:
             self.status_var.set(S["st_scan_done"].format(got, total))
             self.log(S["log_scan_done"].format(got, S["log_stopped"] if self.cancel else ""))
             self.save_index_now(root)  # 与手动增删书同一套写法（含顶层全局规则）
+        elif kind == "add":
+            # 「添加文件」收尾：book 事件已按队列顺序贴进表格，这里统一落盘 + 报数
+            _s, root, added, skipped = payload
+            if added:
+                self.mark_dup()
+                self.save_index_now(root)
+            self.log(S["log_add_files"].format(added, skipped))
+            extra = S["log_add_skip_only"].format(skipped) if skipped and not added else ""
+            self.status_var.set(S["st_add_files"].format(added, extra))
         elif kind == "run":
             _s, ok, fail, outdir = payload
             self.reload_rows()  # 回写实际切分章数/字数后重灌书库列表
@@ -5192,11 +5322,12 @@ class App:
         t.configure(state="disabled")
 
     def preview_clean(self):
-        """预览清洗：读盘、联网校验、清洗全放后台线程，主界面不跟着卡。
+        """预览清洗：读盘、联网校验、清洗全放后台协程，主界面不跟着卡。
 
         「插图链接校验」要给每条链接发一次请求（单条最长 6 秒），几百条能把
         窗口冻成幻灯片。所以这里只在主线程取参数并置忙，剩下的交给
-        preview_clean_worker；填框回主线程做（队列见 poll / on_done）。
+        preview_clean_worker（协程，联网按 jzcore.IMG_CONCURRENCY 并发）；
+        填框回主线程做（队列见 poll / on_done）。
         """
         S = self.S
         b = self.first_selected()
@@ -5207,14 +5338,13 @@ class App:
             return
         self.set_busy(True)
         self.cancel = False
-        threading.Thread(target=self.preview_clean_worker,
-                         args=(b, self.active_rules(), list(self.custom_rules)),
-                         daemon=True).start()
+        self.run_bg(self.preview_clean_worker(
+            b, self.active_rules(), list(self.custom_rules)), "preview")
 
     def imgcheck_progress(self):
         """插图校验进度：每判完一条链接往日志塞一行（序号、结论、类型、网址）。
 
-        回调在后台线程里执行，只往队列放事件，不碰任何 tk 控件。
+        回调在后台事件循环里执行，只往队列放事件，不碰任何 tk 控件。
         """
         S = self.S
 
@@ -5228,35 +5358,42 @@ class App:
 
         return report
 
-    def preview_clean_worker(self, b, rules, custom):
-        """后台预览：先逐条核验插图链接（结果实时进日志），再按规则清洗。
+    async def preview_clean_worker(self, b, rules, custom):
+        """后台预览：先并发核验插图链接（结果实时进日志），再按规则清洗。
 
         核验结果当 img_cache 传给 clean_text：清洗环节命中缓存，不会把同一批
         链接再请求一遍（与导出时 verify_cache / prefetch 那套同一个键）。
+        clean_text 是纯 CPU，整段丢线程池，事件循环照样能处理插图请求。
         """
         S = self.S
+        got = None
         try:
-            text = jzcore.load_text(b["path"])
+            text = await jzcore.load_text_async(b["path"])
             img_cache = None
             if "imgcheck" in rules:
                 self.q.put(("log", S["log_imgchk_start"]))
-                img_cache = jzcore.verify_image_links(
+                state = {}
+                img_cache = await jzcore.verify_image_links_async(
                     text, progress=self.imgcheck_progress(),
-                    stop=lambda: self.cancel)
+                    stop=lambda: self.cancel, state=state)
                 ok_n = sum(1 for v in img_cache.values() if v)
                 self.q.put(("log", S["log_imgchk_done"].format(
                     len(img_cache), ok_n)))
+                if state.get("timeout"):
+                    # 预算用完就收手：剩下的链接按「未校验」处理，清洗不再联网
+                    self.q.put(("log", S["log_img_timeout"].format(
+                        state.get("done", 0), state.get("total", 0))))
                 if self.cancel:
-                    self.q.put(("done", ("prev", None)))
                     return
             stats = {}
-            cleaned, _removed = jzcore.clean_text(
+            cleaned, _removed = await jzcore.clean_text_async(
                 text, rules, stats, custom, img_cache=img_cache, want_del=True,
                 protect_lines=_chap_protect(jzcore.manual_records(b.get("chap_add"))))
-            self.q.put(("done", ("prev", (b, text, cleaned, stats, rules))))
+            got = (b, text, cleaned, stats, rules)
         except Exception as e:
             self.q.put(("log", S["log_preview_fail"].format(e)))
-            self.q.put(("done", ("prev", None)))
+        finally:
+            self.q.put(("done", ("prev", got)))
 
     def _fill_preview(self, b, text, cleaned, stats, rules):
         """把预览结果填进左右两栏（只在主线程调用）。"""
@@ -5310,14 +5447,22 @@ class App:
         只统计数量。
         规则取当前勾选、现读盘现算：改完勾选再看就是最新结果（与「预览效果」
         一样不吃旧快照；导出走 _clean_trace，那是有意复用清洗时的明细）。
+
+        这是同步入口，只给脚本/测试用（内部临时起一个事件循环）；
+        界面走 show_cleaned_items 的协程版，读盘与清洗都在线程池里。
         """
+        return jzasync.run_blocking(self._cleaned_items_async(b, self.active_rules()))
+
+    async def _cleaned_items_async(self, b, rules):
+        """协程：读盘 + 按当前规则现洗一遍取明细（几十万字也不压主线程）。"""
         lang = "en" if self.lang == EN else "zh"
         stats = {}
+        adds = jzcore.manual_records(b.get("chap_add"))
+        text = await jzcore.load_text_async(b["path"])
         # 手工章节的标题行不许被算成“被清洗掉”：与导出时同样交给 protect_lines
-        jzcore.clean_text(
-            jzcore.load_text(b["path"]), self.active_rules(), stats,
-            self.custom_rules, want_trace=True,
-            protect_lines=_chap_protect(jzcore.manual_records(b.get("chap_add"))))
+        await jzcore.clean_text_async(
+            text, rules, stats, self.custom_rules, want_trace=True,
+            protect_lines=_chap_protect(adds))
         rows = [(e.get("line"), jzcore.trace_reason(e, lang), e.get("text") or "")
                 for e in (stats.get("trace") or [])]
         title = b.get("title") or os.path.splitext(b.get("name") or "")[0]
@@ -5330,18 +5475,62 @@ class App:
         列表、只在抬头统计。Treeview 一列放不下长内容，所以列表下方跟着选中
         行显示完整文本；底部可复制选中行或整份列表（制表符分隔，可直接粘进
         表格软件）。
+
+        读盘 + 清洗先丢后台协程，算完回主线程开窗：点按钮立刻有反应，
+        大书也不会让整个窗口假死。等待期间按钮置灰（见 set_cleaned_busy），
+        既防止重复点出一堆任务，也让人看得见「这一下点到了」。
         """
         S = self.S
         b = self.first_selected()
         if not b:
             messagebox.showinfo(S["d_no_sel"], S["d_no_sel_msg"])
             return
-        try:
-            title, rows, blank = self.cleaned_items(b)
-        except Exception as e:
-            messagebox.showerror(S["d_preview_fail"], str(e))
-            return
+        if getattr(self, "_cleaned_busy", False):
+            return          # 上一轮还在算（按钮已置灰，这里兜住快捷键/连点）
+        name = b.get("title") or os.path.splitext(b.get("name") or "")[0]
+        self.set_cleaned_busy(True)
+        self.status_var.set(S["st_chap_read"].format(name))
+        self.run_bg(self._cleaned_items_job(b, self.active_rules()), "cleaned")
 
+    def set_cleaned_busy(self, busy):
+        """「已清洗内容」按钮的忙闲：算的时候置灰，算完恢复。
+
+        计算在后台协程里做（读盘 + 按当前规则洗一遍），只有回到主线程的
+        收尾（_cleaned_items_done）才会恢复可点，所以灰着的时间正好覆盖
+        「点了 → 弹窗出来」这段等待。
+        """
+        self._cleaned_busy = bool(busy)
+        btn = getattr(self, "btn_cleaned", None)
+        if btn is None:
+            return
+        try:
+            btn.configure(state="disabled" if busy else "normal")
+        except tk.TclError:
+            pass            # 窗口已经关了：状态无所谓
+
+    async def _cleaned_items_job(self, b, rules):
+        title = rows = blank = None
+        err = None
+        try:
+            title, rows, blank = await self._cleaned_items_async(b, rules)
+        except Exception as e:
+            err = e
+        # 不管成功失败都要回主线程恢复按钮：失败时还得能再点一次
+        self.ui_call(self._cleaned_items_done, title, rows, blank, err)
+
+    def _cleaned_items_done(self, title, rows, blank, err):
+        """主线程：先恢复按钮与状态栏，再按结果开窗或提示。"""
+        S = self.S
+        self.set_cleaned_busy(False)
+        self.status_var.set(S["st_ready"])
+        if err is not None:
+            messagebox.showerror(S["d_preview_fail"], str(err))
+            return
+        self._open_cleaned_items(title, rows, blank)
+
+    def _open_cleaned_items(self, title, rows, blank):
+        """主线程：把明细填进列表弹窗（纯界面，不再读盘/清洗）。"""
+        S = self.S
         w = tk.Toplevel(self.root)
         w.title(S["cleaned_title"].format(title))
         w.configure(bg=BG)
@@ -5431,41 +5620,50 @@ class App:
             return
         if self.busy:
             return
-        # 规则必须在主线程预取：tk 变量在线程内读取会 RuntimeError
+        # 规则必须在主线程预取：tk 变量在协程线程里读取会 RuntimeError
         rules = self.active_rules()
         self.set_busy(True)
         self.cancel = False
-        threading.Thread(target=self.clean_worker, args=(sel, rules), daemon=True).start()
+        self.run_bg(self.clean_worker(sel, rules), "clean")
 
-    def clean_worker(self, sel, rules):
+    async def clean_worker(self, sel, rules):
+        """批量清洗：一本接一本（每本内部读盘与清洗都走线程池）。
+
+        书籍字典的写入（_clean/_clean_trace/chars/chapters）仍在后台做，
+        与改造前的线程模型一致：主线程照旧靠队列事件刷新表格。
+        """
         S = self.S
         total = len(sel)
         ok = rm_sum = 0
-        for i, b in enumerate(sel, 1):
-            if self.cancel:
-                break
-            self.q.put(("prog", (i - 1, total, S["prog_clean"].format(i, total, b["title"]))))
-            try:
-                text = jzcore.load_text(b["path"])
-                b["_clean_before"] = len(text.splitlines())  # 汇总里显示「原 N 行 → 洗后 M 行」
-                st = {}
-                # 手工建章的标题行不许被洗掉：否则那一章在清洗后的正文里失锚
-                text, removed = jzcore.clean_text(
-                    text, rules, st, self.custom_rules, want_trace=True,
-                    protect_lines=_chap_protect(jzcore.manual_records(b.get("chap_add"))))
-                b["_clean"] = text  # 清洗快照：分章/导出优先使用（与 Web 版一致）
-                # 清理明细随快照一起留着：「导出分发」的清洗内容汇总直接复用它，
-                # 免得为了出一份汇总把已经洗过的正文再洗一遍
-                b["_clean_trace"] = st.get("trace") or []
-                b["_clean_blank"] = st.get("blank", 0)  # 汇总里的「删除空行 N 行」
-                b["chars"] = len(text)
-                b["chapters"] = -1  # 正文已变，旧章数作废（与 Web 版一致）
-                rm_sum += removed
-                ok += 1
-            except Exception as e:
-                self.q.put(("log", S["log_book_fail"].format(i, total, b["title"], e)))
-        self.q.put(("prog", (total, total, S["prog_done"])))
-        self.q.put(("done", ("clean", ok, rm_sum, self.cancel)))
+        try:
+            for i, b in enumerate(sel, 1):
+                if self.cancel:
+                    break
+                self.q.put(("prog", (i - 1, total,
+                                     S["prog_clean"].format(i, total, b["title"]))))
+                try:
+                    text = await jzcore.load_text_async(b["path"])
+                    b["_clean_before"] = len(text.splitlines())  # 汇总里显示「原 N 行 → 洗后 M 行」
+                    st = {}
+                    # 手工建章的标题行不许被洗掉：否则那一章在清洗后的正文里失锚
+                    text, removed = await jzcore.clean_text_async(
+                        text, rules, st, self.custom_rules, want_trace=True,
+                        protect_lines=_chap_protect(
+                            jzcore.manual_records(b.get("chap_add"))))
+                    b["_clean"] = text  # 清洗快照：分章/导出优先使用（与 Web 版一致）
+                    # 清理明细随快照一起留着：「导出分发」的清洗内容汇总直接复用它，
+                    # 免得为了出一份汇总把已经洗过的正文再洗一遍
+                    b["_clean_trace"] = st.get("trace") or []
+                    b["_clean_blank"] = st.get("blank", 0)  # 汇总里的「删除空行 N 行」
+                    b["chars"] = len(text)
+                    b["chapters"] = -1  # 正文已变，旧章数作废（与 Web 版一致）
+                    rm_sum += removed
+                    ok += 1
+                except Exception as e:
+                    self.q.put(("log", S["log_book_fail"].format(i, total, b["title"], e)))
+        finally:
+            self.q.put(("prog", (total, total, S["prog_done"])))
+            self.q.put(("done", ("clean", ok, rm_sum, self.cancel)))
 
     def _fill_chap_pick(self):
         """同步「试分书籍」下拉：列出书库全部书；保持当前选中，失效则默认勾选首本。"""
@@ -5639,14 +5837,12 @@ class App:
         elif idx == 0:
             self.refresh_chap_col()
 
-    def _chap_build(self, b):
-        """按当前规则切这本书，返回 (完整切分结果, 生效的章节正则, 各章起始行, 原文)。
+    def _chap_params(self, b):
+        """主线程：把「切这本书」要用的 tk 侧参数一次取好。
 
-        起始行是每章标题在原文里的行号（0 基），正文预览按它定位并按原文
-        逐行显示（空行、缩进、特殊空白一律原样保留，不做任何压缩）。
-        这里不剔除「已删除的章节」：删除记录随时会变，统一由 _chap_final 处理。
-        用户手动创建的章节（b["chap_add"]）在这里并进切分结果：清洗时先护住
-        它们标题行的原文，再按记录里的行号（洗过牌就按内容）落位。
+        自定义规则框、勾选的清洗规则都是 tk 变量，只能在主线程读；协程里
+        读会抛 RuntimeError。顺带把「规则变了先作废旧删章下标」这件必须落盘
+        的簿记也在这里做完。
         """
         self._re_align(b)
         custom = self._re_for(b, self.custom_re.get().strip() or None)
@@ -5654,19 +5850,57 @@ class App:
             self.log(self.S["log_chap_del_reset"])
         if self._idx_dirty:
             self._save_books_index()  # 全局规则改过：顺手把顶层 chap_re 写回索引
-        adds = jzcore.manual_records(b.get("chap_add"))
+        return {"custom": custom,
+                "rules": self.active_rules(),
+                "adds": jzcore.manual_records(b.get("chap_add"))}
+
+    async def _chap_build_async(self, b, p):
+        """协程：读盘 + 清洗 + 切分，返回 (完整切分结果, 生效正则, 起始行, 原文)。
+
+        起始行是每章标题在原文里的行号（0 基），正文预览按它定位并按原文
+        逐行显示（空行、缩进、特殊空白一律原样保留，不做任何压缩）。
+        这里不剔除「已删除的章节」：删除记录随时会变，统一由 _chap_final 处理。
+        用户手动创建的章节（b["chap_add"]）在这里并进切分结果：清洗时先护住
+        它们标题行的原文，再按记录里的行号（洗过牌就按内容）落位。
+
+        耗时全在线程池：几十万字的书读盘、清洗、正则切分都不占事件循环，
+        弹窗（正文预览 / 已清洗内容 / 章节树）因此能立刻开、内容算完再填。
+        """
+        adds = p["adds"]
         text = b.get("_clean")
         if text is None:
-            text = jzcore.load_text(b["path"])
-            rules = self.active_rules()
-            if rules:
-                text, _r = jzcore.clean_text(text, rules, None, self.custom_rules,
-                                            protect_lines=_chap_protect(adds))
-        located = jzcore.split_chapters_located(
-            text, custom, jzcore.manual_lines(adds, text))
+            text = await jzcore.load_text_async(b["path"])
+            if p["rules"]:
+                text, _r = await jzcore.clean_text_async(
+                    text, p["rules"], None, self.custom_rules,
+                    protect_lines=_chap_protect(adds))
+        located = await jzcore.split_chapters_located_async(
+            text, p["custom"], jzcore.manual_lines(adds, text))
         chapters = [(t, body) for t, body, _ln in located]
         starts = [ln for _t, _body, ln in located]
-        return chapters, custom, starts, text
+        return chapters, p["custom"], starts, text
+
+    def load_chap_data(self, b, then, label="chap"):
+        """主线程入口：取参 → 后台协程切这本书 → 回主线程调 then。
+
+        then(完整切分, 生效正则, 起始行, 原文, 错误)：成功时错误为 None，
+        失败时前四个为 None（ValueError = 自定义章节正则写坏了，由 then 决定
+        怎么提示）。界面在等待期间不置忙：「试分」这类操作用户随时可以再点，
+        后点的那个会直接覆盖结果。
+        """
+        p = self._chap_params(b)
+        title = b.get("title") or os.path.splitext(b.get("name") or "")[0]
+        self.status_var.set(self.S["st_chap_read"].format(title))
+        self.run_bg(self._chap_job(b, p, then), label)
+
+    async def _chap_job(self, b, p, then):
+        full = custom = starts = text = None
+        err = None
+        try:
+            full, custom, starts, text = await self._chap_build_async(b, p)
+        except Exception as e:
+            err = e
+        self.ui_call(then, full, custom, starts, text, err)
 
     def _chap_rule_sync(self, b, custom, save=True):
         """记住这本书的列表是按哪条规则切出来的（只在内存，不写索引）。
@@ -5741,7 +5975,11 @@ class App:
         return chapters, ck, len(full) - len(chapters), idx
 
     def export_chap_tree(self):
-        """把下拉框选中这本书的章节树导出到书库目录：原名_章节树.txt。"""
+        """把下拉框选中这本书的章节树导出到书库目录：原名_章节树.txt。
+
+        切分与写文件都在后台协程里做（大书几十万字，不该卡主线程）；写完回
+        主线程补表格、弹提示。
+        """
         S = self.S
         b = self.picked_book()
         if not b:
@@ -5751,47 +5989,69 @@ class App:
         if not outdir:
             messagebox.showwarning(S["d_tree_outdir"], S["d_tree_outdir_msg"])
             return
+        # 刚用同一本书、同一正则、同一界面语言、同一批手工章节切过就直接复用
         cache = self._chap_cache_get(
             b, self._re_for(b, self.custom_re.get().strip() or None))
+        if cache:
+            self.run_bg(self._export_tree_job(b, cache["full"], outdir), "tree")
+            return
+        self.load_chap_data(b, lambda full, _c, _s, _t, err:
+                            self._tree_loaded(b, full, outdir, err), "tree")
+
+    def _tree_loaded(self, b, full, outdir, err):
+        if self._chap_error(err):
+            return
+        self.run_bg(self._export_tree_job(b, full, outdir), "tree")
+
+    def _chap_error(self, err, key="d_export_fail"):
+        """切分失败时按错误类型弹提示；没错返回 False（让调用方继续往下走）。"""
+        if err is None:
+            return False
+        S = self.S
+        self.status_var.set(S["st_ready"])   # 状态栏还停在「正在读取…」：收回来
+        if isinstance(err, ValueError):      # 自定义章节正则写坏了
+            messagebox.showerror(S["d_re_bad"], str(err))
+        else:
+            messagebox.showerror(S[key], str(err))
+        return True
+
+    async def _export_tree_job(self, b, full, outdir):
+        """协程：算报告 + 写文件（都是阻塞活），写好后回主线程收尾。"""
+        S = self.S
         try:
-            # 刚用同一本书、同一正则、同一界面语言、同一批手工章节切过就直接复用
-            if cache:
-                full = cache["full"]
-            else:
-                full, _custom, _starts, _text = self._chap_build(b)
             chapters, ck, gone, idx = self._chap_final(b, full)
-        except ValueError as e:
-            messagebox.showerror(S["d_re_bad"], str(e))
-            return
+            titles = [t for t, _body in chapters]
+            total = sum(len(x[1]) for x in chapters)
+            head = (S["tr_book"].format(b["title"] or b["name"]),
+                    S["tr_src"].format(b["path"]),
+                    S["tr_split"].format(len(chapters), "{:,}".format(total),
+                                         ck["levels"]),
+                    S["tr_check"].format(ck["summary"]))
+            body = await jzcore.run_io(jzcore.chapter_tree_report, titles, ck, head,
+                                       lang=self.lang)
+            name = os.path.splitext(b["name"] or os.path.basename(b["path"]))[0]
+            bad = '\\/:*?"<>|'
+            name = "".join("_" if c in bad else c for c in name).strip() or "book"
+            # 统一成同一套分隔符：输出目录可能是 C:/a/b，拼上文件名会变成 C:/a/b\x.txt
+            outdir = os.path.normpath(outdir)
+            out = os.path.normpath(os.path.join(outdir,
+                                                name + S["tree_suffix"] + ".txt"))
+            await jzcore.run_io(os.makedirs, outdir, exist_ok=True)
+            await jzcore.write_text_crlf_async(out, body)
         except Exception as e:
-            messagebox.showerror(S["d_export_fail"], str(e))
+            self.ui_call(messagebox.showerror, S["d_export_fail"], str(e))
             return
+        self.ui_call(self._tree_exported, b, chapters, ck, gone, idx, out)
+
+    def _tree_exported(self, b, chapters, ck, gone, idx, out):
+        """主线程：日志 + 按需补表格 + 提示。"""
+        S = self.S
         # 底部章节列表还是空的（没先点「试分章节」），或者展示的是别的书：顺手把这次
         # 切出来的结果列出来，免得导出了文件、界面上却一片空白看不出切成了什么
         if (not self.tv_chap.get_children()
                 or (not getattr(self, "_chap_batch", False)
                     and getattr(self, "_chap_view_path", None) != b["path"])):
             self._fill_chap_table(b, chapters, ck, gone, idx)
-        titles = [t for t, _body in chapters]
-        total = sum(len(x[1]) for x in chapters)
-        head = (S["tr_book"].format(b["title"] or b["name"]),
-                S["tr_src"].format(b["path"]),
-                S["tr_split"].format(len(chapters), "{:,}".format(total), ck["levels"]),
-                S["tr_check"].format(ck["summary"]))
-        body = jzcore.chapter_tree_report(titles, ck, head, lang=self.lang)
-        name = os.path.splitext(b["name"] or os.path.basename(b["path"]))[0]
-        bad = '\\/:*?"<>|'
-        name = "".join("_" if c in bad else c for c in name).strip() or "book"
-        # 统一成同一套分隔符：输出目录可能是 C:/a/b，拼上文件名会变成 C:/a/b\x.txt
-        outdir = os.path.normpath(outdir)
-        out = os.path.normpath(os.path.join(outdir, name + S["tree_suffix"] + ".txt"))
-        try:
-            os.makedirs(outdir, exist_ok=True)  # 输出目录还没建就建出来
-            with open(out, "w", encoding="utf-8", newline="\r\n") as f:
-                f.write(body)
-        except Exception as e:
-            messagebox.showerror(S["d_export_fail"], str(e))
-            return
         self.log(S["log_tree_export"].format(out))
         messagebox.showinfo(S["d_export_ok"], S["d_export_ok_msg"].format(out))
 
@@ -5858,43 +6118,40 @@ class App:
                             "full": full, "starts": starts, "text": text,
                             "add": self._chap_add_sig(b)}
 
-    def _chap_source(self, b):
-        """当前表格对应的章节 + 各章在原文里的起始行 + 原文全文。
-
-        有缓存就复用，不为双击重读全书；删章只改目录，起始行按下标取，
-        所以预览窗口里的行号始终是原文行号。
-        """
-        custom = self._re_for(b, self.custom_re.get().strip() or None)
-        cache = self._chap_cache_get(b, custom)
-        if cache:
-            full, starts, text = cache["full"], cache["starts"], cache["text"]
-        else:
-            full, custom, starts, text = self._chap_build(b)
-            self._chap_cache_put(b, custom, full, starts, text)
-        chapters, _ck, _gone, idx = self._chap_final(b, full)
-        return chapters, [starts[i] for i in idx], text
-
     def show_chap_content(self, pos):
         """双击某一章 → 打开逐行正文窗口，定位到这一章（只载入附近的行）。
 
         正文窗口只渲染目标章上下若干行，滚动时再向上/下补，避免整本书一次性
         插进 Text：几十万字的书开窗也不会卡顿。
+        原文与切分走切分缓存；没有缓存就在后台协程里现切（读盘 + 清洗 +
+        正则切分都不占主线程），算好再开窗 —— 双击不会把窗口冻住。
         """
         S = self.S
         b = self._chap_view_book or self.picked_book()
         if not b:
             messagebox.showinfo(S["d_no_sel"], S["d_no_sel_msg"])
             return
-        try:
-            chapters, starts, text = self._chap_source(b)
-        except ValueError as e:
-            messagebox.showerror(S["d_re_bad"], str(e))
+        custom = self._re_for(b, self.custom_re.get().strip() or None)
+        cache = self._chap_cache_get(b, custom)
+        if cache:
+            self._open_reader(b, cache["full"], cache["starts"], cache["text"], pos)
             return
-        except Exception as e:
-            messagebox.showerror(S["d_chap_fail"], str(e))
+        self.load_chap_data(b, lambda full, _c, starts, text, err:
+                            self._reader_loaded(b, pos, full, starts, text, err),
+                            "reader")
+
+    def _reader_loaded(self, b, pos, full, starts, text, err):
+        if self._chap_error(err, "d_chap_fail"):
             return
-        if not chapters or not starts or not text:
+        self._open_reader(b, full, starts, text, pos)
+
+    def _open_reader(self, b, full, starts, text, pos):
+        """主线程：按完整切分结果开正文窗口（删章只改目录，起始行按下标取）。"""
+        S = self.S
+        if not full or not starts or not text:
             return
+        _chapters, _ck, _gone, idx = self._chap_final(b, full)
+        starts = [starts[i] for i in idx]
         # 同一时间只留一个正文窗口：再双击直接换成新的一章，不堆一屏子窗口
         old = getattr(self, "_chap_win", None)
         if old is not None:
@@ -5920,22 +6177,41 @@ class App:
         name = (title or "").strip()
         if not name:
             return False
-        # 新建前先记住旧切分结果：删章下标要跟着整体平移，不能一建章就丢记录
-        custom = self._re_for(b, self.custom_re.get().strip() or None)
-        cache = self._chap_cache_get(b, custom)
-        if cache:
-            old = [(t, bd, s) for (t, bd), s in zip(cache["full"], cache["starts"])]
-        else:
-            chapters, custom, starts, _text = self._chap_build(b)
-            old = [(t, bd, s) for (t, bd), s in zip(chapters, starts)]
+        # 主线程先把参数取好（tk 变量只能在主线程读），再看有没有可复用的旧切分
+        p_old = self._chap_params(b)
+        cache = self._chap_cache_get(b, p_old["custom"])
+        old = ([(t, bd, s) for (t, bd), s in zip(cache["full"], cache["starts"])]
+               if cache else None)
         rec = _manual_rec(line, name, orig, rows)
         adds = [r for r in jzcore.manual_records(b.get("chap_add"))
                 if r["line"] != rec["line"]]  # 同一行只留一条：再建一次就是改名
         adds.append(rec)
         b["chap_add"] = jzcore.manual_records(adds)
-        full, custom, starts, text = self._chap_build(b)
+        p_new = {"custom": p_old["custom"], "rules": p_old["rules"],
+                 "adds": jzcore.manual_records(adds)}
+        # 「建章」要按新记录重切一整本：几十万字不能压在界面线程上，交后台
+        # 协程算，算完回主线程落盘 + 重刷（窗口已经在调用方那边关掉了）。
+        self.run_bg(self._create_chapter_job(b, line, name, p_old, p_new, old), "chap")
+        return True
+
+    async def _create_chapter_job(self, b, line, name, p_old, p_new, old):
+        S = self.S
+        try:
+            if old is None:   # 没有缓存：先按「建章前」的记录切一遍，删章下标才对得上
+                full_old, _c, starts_old, _t = await self._chap_build_async(b, p_old)
+                old = [(t, bd, s) for (t, bd), s in zip(full_old, starts_old)]
+            full, custom, starts, text = await self._chap_build_async(b, p_new)
+        except Exception as e:
+            self.q.put(("log", S["log_chap_book_fail"].format(1, 1, name, e)))
+            return
+        new = [(t, bd, s) for (t, bd), s in zip(full, starts)]
+        self.ui_call(self._chapter_created, b, line, name, custom, full, starts,
+                     text, old, new)
+
+    def _chapter_created(self, b, line, name, custom, full, starts, text, old, new):
+        """主线程：删章下标整体平移 → 缓存 → 落盘 → 重刷列表与章节树。"""
+        S = self.S
         if b.get("chap_del"):
-            new = [(t, bd, s) for (t, bd), s in zip(full, starts)]
             b["chap_del"] = _remap_del(old, new, {int(x) for x in b["chap_del"]})
         self._chap_cache_put(b, custom, full, starts, text)
         self._save_books_index()      # 立刻落盘：重开程序仍然认这一章
@@ -5943,26 +6219,27 @@ class App:
         self.log(S["log_chap_add"].format(b["title"] or b["name"],
                                           int(line) + 1, name,
                                           len(self.tv_chap.get_children())))
-        return True
 
     def preview_chap(self, book=None):
+        """试分章节：规则与读盘都交给后台协程，算完再填表（界面不冻）。
+
+        结果写进切分缓存：删章重刷 / 导出章节树 / 正文预览都不必再读盘切一遍
+        （换书/换正则/换语言/换手工章节后自动失效）。
+        """
         S = self.S
         self._chap_cols(False)
         b = book or self.picked_book()
         if not b:
             messagebox.showinfo(S["d_no_sel"], S["d_no_sel_msg"])
             return
-        try:
-            full, custom, starts, text = self._chap_build(b)
-            chapters, ck, gone, idx = self._chap_final(b, full)
-        except ValueError as e:
-            messagebox.showerror(S["d_re_bad"], str(e))
+        self.load_chap_data(
+            b, lambda full, custom, starts, text, err:
+            self._preview_chap_ready(b, full, custom, starts, text, err), "chap")
+
+    def _preview_chap_ready(self, b, full, custom, starts, text, err):
+        if self._chap_error(err, "d_chap_fail"):
             return
-        except Exception as e:
-            messagebox.showerror(S["d_chap_fail"], str(e))
-            return
-        # 缓存完整切分结果：删章重刷 / 导出章节树 / 正文预览都不必再读盘切一遍
-        # （换书/换正则/换语言/换手工章节后自动失效）
+        chapters, ck, gone, idx = self._chap_final(b, full)
         self._chap_cache_put(b, custom, full, starts, text)
         self._fill_chap_table(b, chapters, ck, gone, idx)
 
@@ -6008,6 +6285,7 @@ class App:
                                          S["chap_tree"].format(ck["levels"]),
                                          S["chap_ck_bad"].format(ck["bad"]) if ck["bad"] else ""))
         self.sync_chap_jump()  # 表里重新有了异常行：底栏「跳转异常位置」随之开关
+        self.status_var.set(S["st_ready"])   # 「正在读取…」到这里结束
 
     # ------------------------------------------------------------ 跳转异常位置
     def _chap_bad_rows(self):
@@ -6112,8 +6390,9 @@ class App:
         dels.add(int(idx))
         b["chap_del"] = sorted(dels)
         self._save_books_index()  # 与「修改书名」一致：立刻落盘，重开仍在
-        left = self._chap_refresh(b)
-        self.log(S["log_chap_del"].format(title, left))
+        # 章数要等表格重刷完才知道（可能还要后台重切一遍），日志放回调里
+        self._chap_refresh(b, lambda left: self.log(
+            S["log_chap_del"].format(title, left)))
 
     def undel_chapters(self, b):
         """恢复本书被删除的全部章节（源文件本来就完好，只是被清单挡住了）。"""
@@ -6126,17 +6405,33 @@ class App:
         self._chap_refresh(b)
         self.log(S["log_chap_del_undo"].format(b["title"] or b["name"], n))
 
-    def _chap_refresh(self, b):
-        """按最新删除记录重刷底部表格：有缓存就复用，不为删一章重读整本书。"""
+    def _chap_refresh(self, b, done=None):
+        """按最新删除记录重刷底部表格：有缓存就复用，没有就后台重切一遍。
+
+        done(章节数) 在表格刷完之后回主线程调用（删章日志要等新的章数出来）；
+        走后台的那条路返回 None，缓存的这条路直接返回章节数。
+        """
         cache = self._chap_cache_get(
             b, self._re_for(b, self.custom_re.get().strip() or None))
         full = cache.get("full") if cache else None
         if full is None:
-            self.preview_chap(b)
-            return len(self.tv_chap.get_children())
+            self.load_chap_data(b, lambda f, c, s, t, err:
+                                self._chap_refreshed(b, f, c, s, t, err, done))
+            return None
         chapters, ck, gone, idx = self._chap_final(b, full)
         self._fill_chap_table(b, chapters, ck, gone, idx)
+        if done is not None:
+            done(len(chapters))
         return len(chapters)
+
+    def _chap_refreshed(self, b, full, custom, starts, text, err, done):
+        if self._chap_error(err, "d_chap_fail"):
+            return
+        self._chap_cache_put(b, custom, full, starts, text)
+        chapters, ck, gone, idx = self._chap_final(b, full)
+        self._fill_chap_table(b, chapters, ck, gone, idx)
+        if done is not None:
+            done(len(chapters))
 
     def _save_books_index(self):
         """书籍字典里改了内容（删章 / 分章规则）就立刻落盘索引，下次打开仍生效。"""
@@ -6190,55 +6485,58 @@ class App:
         self.status_var.set(S["prog_chap"].format(0, len(sel), sel[0]["title"]))
         self.log(S["log_chap_start"].format(len(sel), len(rules),
                                             custom or S["log_chap_builtin"]))
-        threading.Thread(target=self.chap_worker,
-                         args=(sel, custom, rules), daemon=True).start()
+        self.run_bg(self.chap_worker(sel, custom, rules), "chap")
 
-    def chap_worker(self, sel, custom, rules):
+    async def chap_worker(self, sel, custom, rules):
+        """批量试分：逐本切章，读盘与切分都在线程池里做，结果经队列回填表格。"""
         S = self.S
-        # 空串（而不是 None）传给 _re_for：后台线程不许回落到读 tk 变量
+        # 空串（而不是 None）传给 _re_for：协程里不许回落到读 tk 变量
         custom = custom or ""
         total = len(sel)
         ok_n = sum_n = bad = ck_bad = 0
-        for i, b in enumerate(sel, 1):
-            if self.cancel:
-                break
-            name = b["title"] or os.path.splitext(b["name"])[0]
-            self.q.put(("prog", (i - 1, total, S["prog_chap"].format(i, total, name))))
-            try:
-                adds = jzcore.manual_records(b.get("chap_add"))
-                text = b.get("_clean")
-                if text is None:
-                    text = jzcore.load_text(b["path"])
-                    if rules:
-                        text, _r = jzcore.clean_text(
-                            text, rules, None, self.custom_rules,
-                            protect_lines=_chap_protect(adds))
-                # 本书有自己的规则就用自己的；规则变了先作废旧的删章下标
-                re_used = self._re_for(b, custom)
-                self._chap_rule_sync(b, re_used, save=False)
-                full = jzcore.split_chapters(
-                    text, re_used, jzcore.manual_lines(adds, text))
-                # 手动删掉的章只去掉目录条目（正文并进邻章），批量章数与导出一致
-                chapters, _kept = self._chap_apply_del(b, full)
-                gone = len(full) - len(chapters)
-                ck = jzcore.check_chapters([t for t, _body in chapters], self.lang)
-            except Exception as e:
-                bad += 1
-                self.q.put(("log", S["log_chap_book_fail"].format(i, total, name, e)))
-                continue
-            ok_n += 1
-            sum_n += len(chapters)
-            if ck["bad"]:
-                ck_bad += 1
-            # 主线程写回章数 + 追加结果行（批量只给汇总，不列每章详情）
-            self.q.put(("chaprow", (ok_n, b, len(chapters), ck["summary"], ck["bad"])))
-            # 日志带本书的章节树概况：多少级、多少章（章数由 {3} 给出）
-            self.q.put(("log", S["log_chap_per_book"].format(
-                i, total, name, len(chapters), "{:,}".format(len(text)))
-                        + S["chap_tree"].format(ck["levels"])
-                        + (S["chap_del_sum"].format(gone) if gone else "")))
-        self.q.put(("prog", (total, total, S["prog_done"])))
-        self.q.put(("done", ("chap", ok_n, sum_n, bad, self.cancel, ck_bad)))
+        try:
+            for i, b in enumerate(sel, 1):
+                if self.cancel:
+                    break
+                name = b["title"] or os.path.splitext(b["name"])[0]
+                self.q.put(("prog", (i - 1, total,
+                                     S["prog_chap"].format(i, total, name))))
+                try:
+                    adds = jzcore.manual_records(b.get("chap_add"))
+                    text = b.get("_clean")
+                    if text is None:
+                        text = await jzcore.load_text_async(b["path"])
+                        if rules:
+                            text, _r = await jzcore.clean_text_async(
+                                text, rules, None, self.custom_rules,
+                                protect_lines=_chap_protect(adds))
+                    # 本书有自己的规则就用自己的；规则变了先作废旧的删章下标
+                    re_used = self._re_for(b, custom)
+                    self._chap_rule_sync(b, re_used, save=False)
+                    full = await jzcore.split_chapters_async(
+                        text, re_used, jzcore.manual_lines(adds, text))
+                    # 手动删掉的章只去掉目录条目（正文并进邻章），批量章数与导出一致
+                    chapters, _kept = self._chap_apply_del(b, full)
+                    gone = len(full) - len(chapters)
+                    ck = jzcore.check_chapters([t for t, _body in chapters], self.lang)
+                except Exception as e:
+                    bad += 1
+                    self.q.put(("log", S["log_chap_book_fail"].format(i, total, name, e)))
+                    continue
+                ok_n += 1
+                sum_n += len(chapters)
+                if ck["bad"]:
+                    ck_bad += 1
+                # 主线程写回章数 + 追加结果行（批量只给汇总，不列每章详情）
+                self.q.put(("chaprow", (ok_n, b, len(chapters), ck["summary"], ck["bad"])))
+                # 日志带本书的章节树概况：多少级、多少章（章数由 {3} 给出）
+                self.q.put(("log", S["log_chap_per_book"].format(
+                    i, total, name, len(chapters), "{:,}".format(len(text)))
+                            + S["chap_tree"].format(ck["levels"])
+                            + (S["chap_del_sum"].format(gone) if gone else "")))
+        finally:
+            self.q.put(("prog", (total, total, S["prog_done"])))
+            self.q.put(("done", ("chap", ok_n, sum_n, bad, self.cancel, ck_bad)))
 
     # ------------------------------------------------------------ 执行
     def start_run(self):
@@ -6269,195 +6567,210 @@ class App:
             return
         self.set_busy(True)
         self.cancel = False
-        # 规则/正则必须在主线程预取：tk 变量在线程内读取会 RuntimeError
+        # 规则/正则必须在主线程预取：tk 变量在协程线程里读取会 RuntimeError
         rules = self.active_rules()
         custom = self.custom_re.get().strip() or None
         theme = self.epub_theme()
         self._save_epub_opts()
-        # 封面在封面窗里定好了：后台线程只查表，不再自己挑图
+        # 封面在封面窗里定好了：后台协程只查表，不再自己挑图
         covers = dict(self.cover_map)
         img_dl = self.img_download()
         want_sum = bool(self.sum_var.get())
         name_fmt = self.name_format()
-        threading.Thread(target=self.run_worker,
-                         args=(sel, fmts, mode, outdir, rules, custom,
-                               theme, covers, img_dl, want_sum, name_fmt),
-                         daemon=True).start()
+        self.run_bg(self.run_worker(sel, fmts, mode, outdir, rules, custom,
+                                    theme, covers, img_dl, want_sum, name_fmt), "run")
 
-    def run_worker(self, sel, fmts, mode, outdir, rules, custom,
-                   theme=jzcore.DEFAULT_THEME, covers=None, img_dl=False,
-                   want_sum=True, name_fmt=""):
+    async def run_worker(self, sel, fmts, mode, outdir, rules, custom,
+                         theme=jzcore.DEFAULT_THEME, covers=None, img_dl=False,
+                         want_sum=True, name_fmt=""):
+        """导出分发：清洗 → 分章 → 落 txt / epub，逐本串行、每本内部并发取图。
+
+        阻塞的重活（读盘、清洗、切章、PIL 画封面、zipfile 写 epub）全部在线程池里，
+        协程只负责串起流程与往队列塞日志；(done, ...) 写在 finally 里。
+        """
         S = self.S
-        custom = custom or ""  # 同上：后台线程不读 tk 变量
+        custom = custom or ""  # 同上：协程里不读 tk 变量
         # 封面窗没开过时按当前默认风格现画（普通字符串，跨线程读安全）
         cover_style = getattr(self, "cover_style", jzcore.DEFAULT_COVER_STYLE)
         ok = fail = 0
         # 清洗内容汇总：按书累积清理明细，全部处理完再一次性落盘
         groups = [] if want_sum else None
+        total = len(sel)
         if mode != "inplace" and outdir:
             try:
-                os.makedirs(outdir, exist_ok=True)
+                await jzcore.run_io(os.makedirs, outdir, exist_ok=True)
             except OSError as e:
                 self.q.put(("log", S["log_outdir_fail"].format(e)))
-                self.q.put(("done", ("run", 0, len(sel), outdir)))
+                self.q.put(("done", ("run", 0, total, outdir)))
                 return
-        total = len(sel)
-        for i, b in enumerate(sel, 1):
-            if self.cancel:
-                break
-            self.q.put(("prog", (i - 1, total, S["prog_run"].format(i, total, b["title"]))))
-            try:
-                # 这本书的插图日志先攒着，等「[i/N] 书名…」那行之后再一起打
-                notes = []
-                # 原地覆盖始终从磁盘原文按当前规则重洗写回；其余模式优先用内存清洗快照
-                raw = None
-                text = None
-                removed = 0
-                st = {} if want_sum else None
-                trace = None
-                blank_n = 0
-                if mode == "inplace":
-                    raw = jzcore.load_text(b["path"])
-                else:
-                    text = b.get("_clean")
-                    if text is None:
-                        raw = jzcore.load_text(b["path"])
+        try:
+            for i, b in enumerate(sel, 1):
+                if self.cancel:
+                    break
+                self.q.put(("prog", (i - 1, total,
+                                     S["prog_run"].format(i, total, b["title"]))))
+                try:
+                    # 这本书的插图日志先攒着，等「[i/N] 书名…」那行之后再一起打
+                    notes = []
+                    # 原地覆盖始终从磁盘原文按当前规则重洗写回；其余模式优先用内存清洗快照
+                    raw = None
+                    text = None
+                    removed = 0
+                    st = {} if want_sum else None
+                    trace = None
+                    blank_n = 0
+                    if mode == "inplace":
+                        raw = await jzcore.load_text_async(b["path"])
                     else:
-                        # 清洗页已经洗过：直接复用当时记下的清理明细，与快照一致
-                        trace = b.get("_clean_trace")
-                        blank_n = int(b.get("_clean_blank") or 0)
-                # 「插图链接校验」和「下载插图链接」同开时只跑一趟网络：先把候选链接
-                # 各取一次（字节非空即插图），判定结果喂给清洗，清洗环节不再联网
-                prefetch = None
-                if img_dl and outdir and raw is not None and "imgcheck" in rules:
-                    pst = {}
-                    p_title = (b.get("title")
-                               or os.path.splitext(b.get("name") or "")[0]
-                               or S["unnamed"])
-                    prefetch = jzcore.prefetch_images(
-                        raw, stats=pst, report=self.img_report(p_title))
-                    notes.append(S["log_img_prefetch"].format(
-                        pst.get("links", 0), pst.get("images", 0)))
-                adds = jzcore.manual_records(b.get("chap_add"))
-                if raw is not None:
-                    text = raw
-                    if rules:
-                        text, removed = jzcore.clean_text(
-                            text, rules, st, self.custom_rules,
-                            jzcore.verify_cache(prefetch) if prefetch else None,
-                            want_trace=want_sum,
-                            protect_lines=_chap_protect(adds))
-                        if want_sum:
-                            trace = st.get("trace")
-                            blank_n = st.get("blank", 0)
-                re_used = self._re_for(b, custom)
-                self._chap_rule_sync(b, re_used, save=False)  # 规则变了先作废删章下标
-                # 手工建章按记录的行号并回切分结果：导出与预览看到的是同一套目录
-                full = jzcore.split_chapters(text, re_used,
-                                             jzcore.manual_lines(adds, text))
-                # 「试分章节」里右键删掉的章只在目录里消失，正文已并进邻章，
-                # TOC 与列表保持一致
-                chapters, _kept = self._chap_apply_del(b, full)
-                gone = len(full) - len(chapters)
-                b["chapters"] = len(chapters)  # 实际切分结果回写，供①书库展示
-                title = b["title"] or os.path.splitext(b["name"])[0]
-                if name_fmt:
-                    # 「文件名」选的是预设或自定义模板：book/author 换成书名/作者名
-                    base = safe_name(
-                        jzcore.apply_name_format(name_fmt, title, b.get("author") or "",
-                                                 S["unnamed"]),
-                        maxlen=80, fallback=S["unnamed"])
-                else:
-                    base = safe_name(title, fallback=S["unnamed"])
-                # 插图先落到「输出目录/插图/书名」，epub 再照这份映射打包
-                images = (self.fetch_images(text, outdir, base, prefetch, notes,
-                                            title=title)
-                          if (img_dl and outdir) else None)
-                # 汇总里要列出已下载的插图：文件名 + 它来自哪条链接。
-                # images 的键是 image_key(链接)，这里按正文出现顺序回填原始链接。
-                img_pairs = []
-                if images:
-                    for u in jzcore.image_links_in_text(text):
-                        p = images.get(jzcore.image_key(u))
-                        if p:
-                            img_pairs.append((os.path.basename(p), u))
-                # 落盘的「整理后 TXT」是整本清洗原文（删章只作用于章节树：
-                # EPUB 目录 / 分章 TXT 不再收录被删的章，源文件和整本 TXT 保持原样）
-                if mode == "inplace":
-                    bak = b["path"] + ".bak"
-                    if not os.path.exists(bak):
-                        try:
-                            os.replace(b["path"], bak)
-                        except OSError:
-                            pass
-                    with open(b["path"], "w", encoding="utf-8", newline="\n") as f:
-                        f.write(text)
-                elif mode == "new" and outdir:
-                    with open(self.uniq(outdir, base + ".txt"), "w",
-                              encoding="utf-8", newline="\n") as f:
-                        f.write(text)
-                if outdir:
-                    if "epub" in fmts:
-                        # 封面窗里定过的直接用那份字节；没定过（没开过窗口）
-                        # 才回退：同名图优先，没有就按当前默认风格现画
-                        cover = (covers or {}).get(_book_key(b["path"]))
-                        if cover is None:
+                        text = b.get("_clean")
+                        if text is None:
+                            raw = await jzcore.load_text_async(b["path"])
+                        else:
+                            # 清洗页已经洗过：直接复用当时记下的清理明细，与快照一致
+                            trace = b.get("_clean_trace")
+                            blank_n = int(b.get("_clean_blank") or 0)
+                    # 「插图链接校验」和「下载插图链接」同开时只跑一趟网络：先把候选链接
+                    # 各取一次（字节非空即插图），判定结果喂给清洗，清洗环节不再联网。
+                    # 并发版在这里最省时间：一本书几十上百条链接同时飞。
+                    prefetch = None
+                    if img_dl and outdir and raw is not None and "imgcheck" in rules:
+                        pst = {}
+                        pstate = {}
+                        p_title = (b.get("title")
+                                   or os.path.splitext(b.get("name") or "")[0]
+                                   or S["unnamed"])
+                        prefetch = await jzcore.prefetch_images_async(
+                            raw, stats=pst, report=self.img_report(p_title),
+                            state=pstate)
+                        notes.append(S["log_img_prefetch"].format(
+                            pst.get("links", 0), pst.get("images", 0)))
+                        if pstate.get("timeout"):
+                            notes.append(S["log_img_timeout"].format(
+                                pstate.get("done", 0), pstate.get("total", 0)))
+                    adds = jzcore.manual_records(b.get("chap_add"))
+                    if raw is not None:
+                        text = raw
+                        if rules:
+                            text, removed = await jzcore.clean_text_async(
+                                text, rules, st, self.custom_rules,
+                                jzcore.verify_cache(prefetch) if prefetch else None,
+                                want_trace=want_sum,
+                                protect_lines=_chap_protect(adds))
+                            if want_sum:
+                                trace = st.get("trace")
+                                blank_n = st.get("blank", 0)
+                    re_used = self._re_for(b, custom)
+                    self._chap_rule_sync(b, re_used, save=False)  # 规则变了先作废删章下标
+                    # 手工建章按记录的行号并回切分结果：导出与预览看到的是同一套目录
+                    full = await jzcore.split_chapters_async(
+                        text, re_used, jzcore.manual_lines(adds, text))
+                    # 「试分章节」里右键删掉的章只在目录里消失，正文已并进邻章，
+                    # TOC 与列表保持一致
+                    chapters, _kept = self._chap_apply_del(b, full)
+                    gone = len(full) - len(chapters)
+                    b["chapters"] = len(chapters)  # 实际切分结果回写，供①书库展示
+                    title = b["title"] or os.path.splitext(b["name"])[0]
+                    if name_fmt:
+                        # 「文件名」选的是预设或自定义模板：book/author 换成书名/作者名
+                        base = safe_name(
+                            jzcore.apply_name_format(name_fmt, title,
+                                                     b.get("author") or "", S["unnamed"]),
+                            maxlen=80, fallback=S["unnamed"])
+                    else:
+                        base = safe_name(title, fallback=S["unnamed"])
+                    # 插图先落到「输出目录/插图/书名」，epub 再照这份映射打包
+                    images = (await self.fetch_images(text, outdir, base, prefetch,
+                                                      notes, title=title)
+                              if (img_dl and outdir) else None)
+                    # 汇总里要列出已下载的插图：文件名 + 它来自哪条链接。
+                    # images 的键是 image_key(链接)，这里按正文出现顺序回填原始链接。
+                    img_pairs = []
+                    if images:
+                        for u in jzcore.image_links_in_text(text):
+                            p = images.get(jzcore.image_key(u))
+                            if p:
+                                img_pairs.append((os.path.basename(p), u))
+                    # 落盘的「整理后 TXT」是整本清洗原文（删章只作用于章节树：
+                    # EPUB 目录 / 分章 TXT 不再收录被删的章，源文件和整本 TXT 保持原样）
+                    if mode == "inplace":
+                        bak = b["path"] + ".bak"
+                        if not os.path.exists(bak):
                             try:
-                                cover = jzcore.cover_for_book(
-                                    b["path"], title, b.get("author", ""),
-                                    "auto", outdir, cover_style)
-                            except Exception:
-                                cover = None
-                        jzcore.write_epub(self.uniq(outdir, base + ".epub"),
-                                          title, b["author"], chapters,
-                                          cover=cover, theme=theme,
-                                          images=images, lang=self.lang)
-                    # “输出到新目录”落盘的 TXT 与合并 TXT 内容等价，避免生成重复文件
-                    if "merge" in fmts and mode != "new":
-                        jzcore.save_txt(chapters, self.uniq(outdir, base + ".txt"), merge=True)
-                    if "split" in fmts:
-                        # 分章落的是同名目录，重名判定要连目录一起看，否则两本书会写进同一格
-                        jzcore.save_txt(chapters,
-                                        self.uniq(outdir, base + ".txt", also_dir=True),
-                                        merge=False)
-                self.q.put(("log", S["log_per_book"].format(i, total, title, len(chapters), removed)
-                           + (S["chap_del_sum"].format(gone) if gone else "")))
-                for m in notes:
-                    self.q.put(("log", m))
-                if want_sum:
-                    groups.append({
-                        "title": title,
-                        "author": b.get("author") or "",
-                        "file": b.get("rel") or b.get("name") or b["path"],
-                        "lines_before": (len(raw.splitlines()) if raw is not None
-                                         else b.get("_clean_before")),
-                        "lines_after": len(text.splitlines()),
-                        "blank": blank_n,
-                        "entries": trace or [],
-                        "images": img_pairs,
-                        "note": "" if (trace is not None or not rules)
-                        else S["sum_note_snapshot"],
-                    })
-                ok += 1
-            except Exception as e:
-                fail += 1
-                self.q.put(("log", S["log_book_fail"].format(i, total, b["title"], e)))
-                self.q.put(("log", traceback.format_exc(limit=1).strip()))
-                if want_sum:
-                    groups.append({
-                        "title": b.get("title") or b.get("name") or "",
-                        "author": b.get("author") or "",
-                        "file": b.get("rel") or b.get("name") or b.get("path") or "",
-                        "entries": (),
-                        "note": S["sum_note_fail"].format(e),
-                    })
-        if want_sum:
-            self._write_summary(groups, outdir, rules)
-        self.q.put(("prog", (total, total, S["prog_done"])))
-        final = outdir if mode != "inplace" else (outdir or S["log_out_final"])
-        self.q.put(("done", ("run", ok, fail, final)))
+                                await jzcore.run_io(os.replace, b["path"], bak)
+                            except OSError:
+                                pass
+                        await jzcore.write_text_async(b["path"], text)
+                    elif mode == "new" and outdir:
+                        await jzcore.write_text_async(
+                            self.uniq(outdir, base + ".txt"), text)
+                    if outdir:
+                        if "epub" in fmts:
+                            # 封面窗里定过的直接用那份字节；没定过（没开过窗口）
+                            # 才回退：同名图优先，没有就按当前默认风格现画
+                            cover = (covers or {}).get(_book_key(b["path"]))
+                            if cover is None:
+                                try:
+                                    cover = await jzcore.cover_for_book_async(
+                                        b["path"], title, b.get("author", ""),
+                                        "auto", outdir, cover_style)
+                                except Exception:
+                                    cover = None
+                            await jzcore.write_epub_async(
+                                self.uniq(outdir, base + ".epub"),
+                                title, b["author"], chapters,
+                                cover=cover, theme=theme,
+                                images=images, lang=self.lang)
+                        # “输出到新目录”落盘的 TXT 与合并 TXT 内容等价，避免生成重复文件
+                        if "merge" in fmts and mode != "new":
+                            await jzcore.save_txt_async(
+                                chapters, self.uniq(outdir, base + ".txt"), merge=True)
+                        if "split" in fmts:
+                            # 分章落的是同名目录，重名判定要连目录一起看，
+                            # 否则两本书会写进同一格
+                            await jzcore.save_txt_async(
+                                chapters,
+                                self.uniq(outdir, base + ".txt", also_dir=True),
+                                merge=False)
+                    self.q.put(("log", S["log_per_book"].format(
+                        i, total, title, len(chapters), removed)
+                        + (S["chap_del_sum"].format(gone) if gone else "")))
+                    for m in notes:
+                        self.q.put(("log", m))
+                    if want_sum:
+                        groups.append({
+                            "title": title,
+                            "author": b.get("author") or "",
+                            "file": b.get("rel") or b.get("name") or b["path"],
+                            "lines_before": (len(raw.splitlines()) if raw is not None
+                                             else b.get("_clean_before")),
+                            "lines_after": len(text.splitlines()),
+                            "blank": blank_n,
+                            "entries": trace or [],
+                            "images": img_pairs,
+                            "note": "" if (trace is not None or not rules)
+                            else S["sum_note_snapshot"],
+                        })
+                    ok += 1
+                except Exception as e:
+                    fail += 1
+                    self.q.put(("log", S["log_book_fail"].format(i, total, b["title"], e)))
+                    self.q.put(("log", traceback.format_exc(limit=1).strip()))
+                    if want_sum:
+                        groups.append({
+                            "title": b.get("title") or b.get("name") or "",
+                            "author": b.get("author") or "",
+                            "file": b.get("rel") or b.get("name") or b.get("path") or "",
+                            "entries": (),
+                            "note": S["sum_note_fail"].format(e),
+                        })
+            if want_sum:
+                await self._write_summary(groups, outdir, rules)
+        finally:
+            self.q.put(("prog", (total, total, S["prog_done"])))
+            final = outdir if mode != "inplace" else (outdir or S["log_out_final"])
+            self.q.put(("done", ("run", ok, fail, final)))
 
-    def _write_summary(self, groups, outdir, rules):
+    async def _write_summary(self, groups, outdir, rules):
         """把本次处理清洗掉的内容汇总成「输出目录/清洗内容汇总.txt」。
 
         写失败只记一行日志：汇总只是排查误删的辅助文件，不该让整批处理报错。
@@ -6469,7 +6782,7 @@ class App:
         if not groups:
             return
         try:
-            path, n = jzcore.write_clean_summary(
+            path, n = await jzcore.write_clean_summary_async(
                 os.path.join(outdir, jzcore.SUMMARY_NAME), groups,
                 rules=rules, lang="en" if self.lang == EN else "zh",
                 custom=self.custom_rules)
@@ -6484,7 +6797,7 @@ class App:
 
         一张图最长要等 20 秒超时，逐条写日志才能分清「正在下图」和「程序卡死」：
         比起原来那行原地刷新的「下载中 3/57」，这里能直接看到哪条失败、为什么。
-        回调在后台导出线程里执行，只往队列塞事件，不碰任何 tk 控件。
+        回调在后台事件循环里按正文顺序逐条触发，只往队列塞事件，不碰任何 tk 控件。
         `done == 0` 是开跑通知（只带总数），由 jzcore 在正式处理前调一次。
         """
         S = self.S
@@ -6505,24 +6818,27 @@ class App:
 
         return report
 
-    def fetch_images(self, text, outdir, base, prefetch=None, notes=None, title=""):
+    async def fetch_images(self, text, outdir, base, prefetch=None, notes=None, title=""):
         """把一本书的插图下载到「输出目录/插图/书名」，返回 {链接: 本地路径}。
 
         目录按书名复用：同一本书重跑只是覆盖同名编号文件，不会堆出「书名 (1)」。
-        prefetch 是清洗前那趟请求的结果（见 jzcore.prefetch_images）：给了它就直接
-        落盘，不再联网，避免同一批链接被请求两次（逐条日志在那趟请求里已经打过）。
-        notes 传入 list 时，成功/跳过的统计攒进去由调用方统一输出；报错仍即时打。
+        prefetch 是清洗前那趟请求的结果（见 jzcore.prefetch_images_async）：给了它就
+        直接落盘，不再联网，避免同一批链接被请求两次（逐条日志在那趟请求里已经打过）。
+        没有预取时走 jzcore.download_images_async：一批链接并发下载，
+        落盘编号仍按正文顺序，与串行版逐张一致。
+        notes 传入 list 时，成功/跳过/超时的统计攒进去由调用方统一输出；报错仍即时打。
         """
         S = self.S
         dest = os.path.join(outdir, jzcore.IMG_DIRNAME, base)
         st = {}
+        state = {}
         try:
             if prefetch is not None:
-                got = jzcore.save_images(prefetch, text, dest, st)
+                got = await jzcore.save_images_async(prefetch, text, dest, st)
             else:
-                got = jzcore.download_images(
+                got = await jzcore.download_images_async(
                     text, dest, stats=st,
-                    report=self.img_report(title or base))
+                    report=self.img_report(title or base), state=state)
         except Exception as e:
             self.q.put(("log", S["log_img_fail"].format(e)))
             return None
@@ -6532,6 +6848,10 @@ class App:
         skip = st.get("links", 0) - len(got or {})
         if skip > 0:
             msgs.append(S["log_img_skip"].format(skip))
+        if state.get("timeout"):
+            # 到点收手：已经下好的图照常落盘，剩下的保持正文原链接
+            msgs.append(S["log_img_timeout"].format(
+                state.get("done", 0), state.get("total", 0)))
         if notes is None:
             for m in msgs:
                 self.q.put(("log", m))

@@ -6,6 +6,7 @@
 或主动使用「下载网络封面」时才会联网，正文与文件内容一律不上传。
 """
 
+import asyncio
 import hashlib
 import io
 import json
@@ -910,6 +911,11 @@ IMG_EXTS = ("jpg", "jpeg", "png", "webp", "gif")
 IMG_MIMES = ("image/jpeg", "image/png", "image/gif", "image/webp")
 IMG_TIMEOUT = 6.0
 IMG_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DeShelf/%s" % APP_VER
+# ---- 单条请求的失败重试与硬上限
+IMG_RETRY = 2              # 重试次数（总尝试 = 1 + IMG_RETRY）；只重试可能是临时故障的
+IMG_RETRY_BACKOFF = 0.6    # 退避基数：第 n 次重试前等 base × 2^(n-1) 秒
+IMG_HARD_SLACK = 1.5       # 单条请求的总时长硬上限 = socket 超时 × 该系数
+IMG_READ_CHUNK = 64 * 1024  # 下载时按块读，便于中途检查硬上限
 _IMG_SUFFIX = re.compile(r"\.(?:jpe?g|png|webp|gif)$", re.I)
 _IMG_TRAIL = "'\"，。、；,;）)】"
 
@@ -968,32 +974,77 @@ def _img_worth_trying(url):
     return ext not in _IMG_PAGE_EXT    # 认不出的路径照旧试一次（可能是 /image/12345）
 
 
-def _img_fetch(url, timeout=IMG_TIMEOUT, want_body=False, limit=0):
+def _read_body(resp, limit, timeout):
+    """读正文（最多 limit+1 字节）；超过 timeout × IMG_HARD_SLACK 就放弃，返回 None。
+
+    socket 超时只约束「每一次收发」，遇到细水长流地喂字节的服务器会一直读下去；
+    这里按块读、逐块检查总时长，给单张图一个真正的硬上限。
+    """
+    deadline = time.monotonic() + max(1.0, timeout * IMG_HARD_SLACK)
+    buf = bytearray()
+    while True:
+        if time.monotonic() > deadline:
+            return None
+        want = min(IMG_READ_CHUNK, max(1, limit + 1 - len(buf)))
+        chunk = resp.read(want)
+        if not chunk:
+            return bytes(buf)
+        buf += chunk
+        if len(buf) > limit:        # 已经超过体积上限：够判断了，不必读完
+            return bytes(buf)
+
+
+def _img_fetch_once(full, timeout, want_body, limit):
+    """跑一趟（HEAD→GET 兜底在内）。
+
+    返回 (结果, 是否值得重试)：结果是 (Content-Type, 正文) 或 None（这趟失败）；
+    第二个值表示「换个时间再来可能就好了」（超时、连接被掐、429/5xx），
+    404/403 这类确定性失效为 False —— 重试也还是同一个答案。
+    """
+    headers = {"User-Agent": IMG_UA, "Accept": "image/*,*/*;q=0.8"}
+    for method in (("GET",) if want_body else ("HEAD", "GET")):
+        try:
+            req = urllib.request.Request(full, method=method, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                ctype = (resp.headers.get("Content-Type") or "")
+                ctype = ctype.split(";")[0].strip().lower()
+                data = _read_body(resp, limit, timeout) if want_body else b""
+                if data is None:    # 细水长流撞上硬上限
+                    return None, True
+                return (ctype, data), False
+        except urllib.error.HTTPError as e:
+            # 只对“服务器不认 HEAD”的几种状态换 GET；404 之类就是失效
+            if method == "HEAD" and e.code in (403, 405, 501):
+                continue
+            return None, e.code in (408, 429) or 500 <= e.code < 600
+        except Exception:
+            return None, True       # 超时、DNS 失败、连接被掐断：都可能只是暂时的
+    return None, False
+
+
+def _img_fetch(url, timeout=IMG_TIMEOUT, want_body=False, limit=0, retry=None):
     """请求一次链接，返回 (归一化的 Content-Type, 正文)；失败一律返回 ("", b"")。
 
     校验与下载共用这一个出口，只是取的东西不同：
     want_body=False（校验）：先 HEAD，服务器不认 HEAD（403/405/501）时退回 GET，
                             拿到响应头就关连接，不会把整张图下下来；
     want_body=True （下载）：直接 GET，最多读 limit 字节正文。
+
+    失败会按 IMG_RETRY 重试，只重试可能是临时故障的（超时 / 连接被掐 / 429 / 5xx），
+    且每次退避 IMG_RETRY_BACKOFF × 2^(n-1)：失效站大概率一直失效，不该把时间
+    全耗在重试上，所以次数少、间隔递增；是否整体放弃由调用方的总预算决定。
     """
     full = _img_full_url(url)
     if not full:
         return "", b""
-    headers = {"User-Agent": IMG_UA, "Accept": "image/*,*/*;q=0.8"}
-    for method in (("GET",) if want_body else ("HEAD", "GET")):
-        try:
-            req = urllib.request.Request(full, method=method, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                ctype = resp.headers.get("Content-Type") or ""
-                data = resp.read(limit + 1) if want_body else b""
-            return ctype.split(";")[0].strip().lower(), data
-        except urllib.error.HTTPError as e:
-            # 只对“服务器不认 HEAD”的几种状态换 GET；404/500 之类就是失效
-            if method == "HEAD" and e.code in (403, 405, 501):
-                continue
-            return "", b""
-        except Exception:
-            return "", b""   # 超时、DNS 失败、连接被掐断 —— 按失效处理，不再拖时间
+    tries = IMG_RETRY if retry is None else max(0, int(retry))
+    for attempt in range(tries + 1):
+        res, retryable = _img_fetch_once(full, timeout, want_body, limit)
+        if res is not None:
+            return res
+        if not retryable or attempt >= tries:
+            break
+        time.sleep(IMG_RETRY_BACKOFF * (2 ** attempt))
     return "", b""
 
 
@@ -1055,6 +1106,11 @@ IMG_DL_TIMEOUT = 20.0           # 单张图超时；比校验松，图片本身�
 IMG_MAX_BYTES = 16 * 1024 * 1024
 IMG_MAX_TRIES = 300             # 一本书最多试这么多条链接（无后缀的也要请求一次）
 IMG_PREFETCH_BYTES = 96 * 1024 * 1024   # 校验+下载合并时，预取图暂存在内存里的上限
+# 一次批量插图任务（整本/整批）的总时长预算：太短会把正常的大书误杀，
+# 太长等于没有上限。真正的值由 img_task_budget() 按链接数与并发数折算。
+IMG_TASK_MIN = 30.0      # 下限：一本书只有一两张图时也不至于卡得太紧
+IMG_TASK_MAX = 900.0     # 上限（15 分钟）：再久不如让用户看清原因后重跑
+IMG_TASK_SLACK = 1.2     # 折算后的余量系数
 _IMG_TAG_RE = re.compile(r"<img\b[^<>]*>", re.I)
 _IMG_MIME_BY_EXT = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
                     ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp"}
@@ -1200,7 +1256,8 @@ def _to_jpeg(data, ext, quality=88):
     return got[0], ".jpg"
 
 
-def prefetch_images(text, timeout=IMG_DL_TIMEOUT, stats=None, progress=None, report=None):
+def prefetch_images(text, timeout=IMG_DL_TIMEOUT, stats=None, progress=None, report=None,
+                    state=None, deadline=None):
     """把正文候选链接各请求一次，返回 {链接键: (Content-Type, 字节, 后缀)}。
 
     「插图链接校验」与「下载插图链接」同时开着时用它：一趟请求既拿到图，
@@ -1212,11 +1269,16 @@ def prefetch_images(text, timeout=IMG_DL_TIMEOUT, stats=None, progress=None, rep
     report 传入回调时逐条报状态（界面拿它写日志）：
              report(已完成, 总数, 网址, 是不是图, Content-Type, 文件名)；
              开跑前先以 done=0、网址为空调一次，让界面能先报「共 N 条」。
+    state 传入 dict 时写入收尾状态：total / done / timeout（true = 到点收手）。
+    deadline 传绝对时刻（time.monotonic 口径）可覆盖默认预算；
+             不传就按 img_task_budget() 由链接数算。
     首页/目录页这类一眼不是图的链接先本地拦掉（见 _img_worth_trying），
     既不浪费请求，也不占用 IMG_MAX_TRIES 的尝试名额。
     """
     urls = [u for u in image_links_in_text(text) if _img_worth_trying(u)][:IMG_MAX_TRIES]
     total = len(urls)
+    st = _task_state(state, total)
+    deadline = _task_deadline(total, timeout, 1, deadline)   # 串行版：按 1 条并发折算
     out = {}
     held = 0
     _img_report(report, 0, total, "", True, "", "")      # 开跑通知：只带总数
@@ -1224,11 +1286,17 @@ def prefetch_images(text, timeout=IMG_DL_TIMEOUT, stats=None, progress=None, rep
         if held >= IMG_PREFETCH_BYTES:
             # 图太多的书不硬撑内存：剩下的照旧由清洗校验、由下载另取一次
             break
+        if _past(deadline):
+            if st is not None:
+                st["timeout"] = True
+            break
         hit = _fetch_image(url, timeout)
         held += len(hit[1])
         out[image_key(url)] = hit
         _img_report(report, i, total, url, bool(hit[1]), hit[0], "")
         _img_progress(progress, i, total)
+    if st is not None:
+        st["done"] = len(out)
     if stats is not None:
         stats["links"] = len(out)
         stats["images"] = sum(1 for v in out.values() if v[1])
@@ -1267,7 +1335,8 @@ def verify_cache(prefetch):
     return {k: bool(v[1]) for k, v in (prefetch or {}).items()}
 
 
-def verify_image_links(text, cache=None, timeout=IMG_TIMEOUT, progress=None, stop=None):
+def verify_image_links(text, cache=None, timeout=IMG_TIMEOUT, progress=None, stop=None,
+                       state=None, deadline=None):
     """把正文里的候选链接逐条联网核验一遍，返回 {链接键: 是不是图}。
 
     只发请求、不改文本：结果可直接当 clean_text(img_cache=...) 传进去，
@@ -1276,13 +1345,23 @@ def verify_image_links(text, cache=None, timeout=IMG_TIMEOUT, progress=None, sto
     progress 传入回调时每判完一条调用一次
         progress(已完成, 总数, 网址, 是不是图, Content-Type)；
     stop 传入可调用对象时每条之前问一次，返回真就停下（已判过的结果照样返回）。
+    state 传入 dict 时写入收尾状态 total / done / timeout（到点收手为 True）。
+    deadline 传绝对时刻（time.monotonic 口径）可覆盖默认的整体预算。
     """
     urls = [u for u in image_links_in_text(text) if _img_worth_trying(u)]
     out = {} if cache is None else cache
     total = len(urls)
+    # 预算按「真要去请求的条数」算：命中缓存的不花时间
+    todo = len({image_key(u) for u in urls} - set(out))
+    st = _task_state(state, total)
+    deadline = _task_deadline(todo, timeout, 1, deadline)
     done = 0
     for url in urls:
         if stop is not None and stop():
+            break
+        if _past(deadline):
+            if st is not None:
+                st["timeout"] = True
             break
         key = image_key(url)
         if key in out:
@@ -1296,6 +1375,8 @@ def verify_image_links(text, cache=None, timeout=IMG_TIMEOUT, progress=None, sto
                 progress(done, total, url, ok, ctype)
             except Exception:
                 pass
+    if st is not None:
+        st["done"] = done
     return out
 
 
@@ -1339,7 +1420,7 @@ def save_images(prefetch, text, dest_dir, stats=None):
 
 
 def download_images(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=None, progress=None,
-                    report=None):
+                    report=None, state=None, deadline=None):
     """把正文里的插图按出现顺序下载到 dest_dir，返回 {链接键: 本地路径}。
 
     候选是行内全部链接（见 image_links_in_text），真图假图由响应头决定。
@@ -1351,6 +1432,8 @@ def download_images(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=None, progress
     report 传入回调时逐条报状态（界面拿它写日志）：
            report(已完成, 总数, 网址, 是否成功, Content-Type, 文件名)；
            开跑前先以 done=0、网址为空调一次，让界面能先报「共 N 条」。
+    state / deadline 同 prefetch_images：到点收手时 state["timeout"] 为 True，
+    已经下好的图照常返回（部分成功好过整批作废）。
     首页/目录页这类一眼不是图的链接先本地拦掉，不浪费请求（同 prefetch_images）。
     """
     urls = [u for u in image_links_in_text(text) if _img_worth_trying(u)]
@@ -1365,12 +1448,18 @@ def download_images(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=None, progress
         return {}
     out = {}
     total = min(len(urls), IMG_MAX_TRIES)
+    st = _task_state(state, total)
+    deadline = _task_deadline(total, timeout, 1, deadline)
     _img_report(report, 0, total, "", True, "", "")   # 开跑通知：只带总数
     n = 0
     tries = 0
     for url in urls:
         # 满篇推广链接的书不该把导出卡在这里：试到上限就收手
         if tries >= IMG_MAX_TRIES:
+            break
+        if _past(deadline):
+            if st is not None:
+                st["timeout"] = True
             break
         tries += 1
         data, ext, ctype = _download_image(url, timeout)
@@ -1388,6 +1477,8 @@ def download_images(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=None, progress
                 pass                             # 写不进去就跳过这一张
         _img_report(report, tries, total, url, bool(saved), ctype, saved)
         _img_progress(progress, tries, total)
+    if st is not None:
+        st["done"] = tries
     if stats is not None:
         stats["saved"] = len(out)
     return out
@@ -4889,3 +4980,457 @@ def human_size(n):
             return "%.0f %s" % (n, unit) if unit == "B" else "%.1f %s" % (n, unit)
         n /= 1024.0
     return "%.1f GB" % n
+
+
+# ---------------------------------------------------------------- 异步接口
+# 上面那些同步实现一行没改：它们仍然被 Web 版、测试脚本、以及没装 asyncio 的场景
+# 直接调用。这里只是把「编排」重写成协程 —— 遍历、并发、进度回调、结果归并 ——
+# 而真正阻塞的部分（urllib、磁盘读写、PIL 编码）统一用 asyncio.to_thread 丢进
+# 线程池，事件循环线程永远不会被 IO 堵住。
+#
+# 并发只在「互相独立」的环节上开：插图校验 / 预取 / 下载按 IMG_CONCURRENCY 条一批，
+# 同一批内并发、批与批之间串行。这样日志与落盘编号仍是正文顺序，和串行版逐字一致。
+
+def _img_concurrency():
+    """插图联网并发数：默认 6 条一批，可用环境变量 JUANZHI_IMG_CONCURRENCY 调。
+
+    机房带宽好、链接又多时可以调大；站点限流或网络差时调小。上限拦一下，
+    免得一口气开几百个连接把路由器打崩。
+    """
+    try:
+        n = int(os.environ.get("JUANZHI_IMG_CONCURRENCY", "6") or 6)
+    except (TypeError, ValueError):
+        return 6
+    return max(1, min(32, n))
+
+
+IMG_CONCURRENCY = _img_concurrency()   # 一批同时请求几条链接（并发上限）
+
+
+def img_task_budget(n_links, per_link=IMG_DL_TIMEOUT, concurrency=None):
+    """一次批量插图任务的总时长预算（秒）。
+
+    依据是最坏情况：每条链接都可能耗满「单次硬上限 × (1 + 重试次数) + 退避」
+    （见 IMG_HARD_SLACK / IMG_RETRY / IMG_RETRY_BACKOFF），按并发折算成批数，
+    再乘 IMG_TASK_SLACK 留出余量，最后夹在 [IMG_TASK_MIN, IMG_TASK_MAX] 内 ——
+    既不会因为一张图慢就把整本判死，也不会出现「理论上要跑半小时」的任务
+    一直挂在那里没人管。
+
+    n_links 传「真要发请求的链接数」（已过滤掉首页/目录页）。
+    """
+    conc = max(1, int(concurrency or IMG_CONCURRENCY))
+    n = max(1, int(n_links))
+    batches = (n + conc - 1) // conc
+    # 单条最坏耗时 = 每次尝试的硬上限 ×(1+重试次数) + 退避总和
+    per_try = per_link * IMG_HARD_SLACK
+    per_item = per_try * (IMG_RETRY + 1) + IMG_RETRY_BACKOFF * IMG_RETRY
+    return max(IMG_TASK_MIN, min(IMG_TASK_MAX, batches * per_item * IMG_TASK_SLACK))
+
+
+def _task_deadline(n_links, per_link, concurrency=None, deadline=None):
+    """算本次任务的绝对截止时刻（time.monotonic 口径）；调用方给了就用它的。"""
+    if deadline is not None:
+        return deadline
+    return time.monotonic() + img_task_budget(n_links, per_link, concurrency)
+
+
+def _task_state(state, total):
+    """给调用方一个能看懂的收尾状态：处理了几条、是不是到点收手。"""
+    if state is None:
+        return None
+    state.setdefault("total", total)
+    state.setdefault("done", 0)
+    state.setdefault("timeout", False)
+    return state
+
+
+def _past(deadline):
+    """整体预算是否已经用完（deadline 为 None 表示不设上限）。"""
+    return deadline is not None and time.monotonic() > deadline
+
+
+async def run_io(fn, *args, **kwargs):
+    """把任意阻塞函数丢进默认线程池执行，返回它的结果。"""
+    return await asyncio.to_thread(fn, *args, **kwargs)
+
+
+class _Gate:
+    """并发闸门（async with 限流）：退出时归还名额，异常/取消都不会漏。"""
+
+    def __init__(self, limit=IMG_CONCURRENCY):
+        self._sem = asyncio.Semaphore(max(1, int(limit or 1)))
+
+    async def __aenter__(self):
+        await self._sem.acquire()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        self._sem.release()
+        return False
+
+
+def _chunks(seq, size):
+    """把序列切成每块 size 个，用于「一批并发、批间串行」。"""
+    size = max(1, int(size or 1))
+    for start in range(0, len(seq), size):
+        yield seq[start:start + size]
+
+
+def _write_bytes(path, data):
+    """写二进制文件：单独成函数，方便整段丢进线程池。"""
+    with open(path, "wb") as f:
+        f.write(data)
+    return True
+
+
+def _write_text_file(path, text):
+    """写成 UTF-8 / LF 的文本（与 open(..., newline="\\n") 同义）。"""
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    return True
+
+
+def _write_text_crlf(path, text):
+    """写成 UTF-8 / CRLF 的文本：章节树导出沿用 Windows 记事本习惯。"""
+    with open(path, "w", encoding="utf-8", newline="\r\n") as f:
+        f.write(text)
+    return True
+
+
+# ---- 文本与索引 --------------------------------------------------------
+
+async def load_text_async(path):
+    """load_text 的协程版：整本读盘 + 解码不占事件循环线程。"""
+    return await run_io(load_text, path)
+
+
+async def scan_file_async(path, with_text=False):
+    """scan_file 的协程版：md5 + 编码识别 + 字数统计一起丢进线程池。"""
+    return await run_io(scan_file, path, with_text)
+
+
+async def file_md5_async(path):
+    return await run_io(file_md5, path)
+
+
+def text_files_under(root):
+    """递归列出目录下所有 .txt/.text 文件，排序后返回（同步实现）。"""
+    files = []
+    for dp, _dn, fn in os.walk(root):
+        for f in fn:
+            if f.lower().endswith((".txt", ".text")):
+                files.append(os.path.join(dp, f))
+    files.sort()
+    return files
+
+
+async def text_files_under_async(root):
+    """text_files_under 的协程版：目录很大时 os.walk 也不该卡住界面。"""
+    return await run_io(text_files_under, root)
+
+
+async def clean_text_async(text, enabled, stats=None, custom=None, img_cache=None,
+                           **kwargs):
+    """clean_text 的协程版：整段 CPU 计算丢进线程池，循环还能处理别的任务。
+
+    开了「插图链接校验」却没传 img_cache 时，先把这批链接**并发**校验好再洗：
+    否则 clean_text 会在工作线程里一条一条排队请求（老的串行行为），
+    几十条链接就是几十次串行等待 —— 「试分章节」「已清洗内容」这些不经过
+    导出流程的入口正是走这条路。
+    """
+    if img_cache is None and enabled and "imgcheck" in enabled:
+        img_cache = await verify_image_links_async(text)
+    return await run_io(clean_text, text, enabled, stats, custom,
+                        img_cache=img_cache, **kwargs)
+
+
+async def split_chapters_async(*args, **kwargs):
+    return await run_io(split_chapters, *args, **kwargs)
+
+
+async def split_chapters_located_async(*args, **kwargs):
+    return await run_io(split_chapters_located, *args, **kwargs)
+
+
+async def write_text_async(path, text):
+    """整篇正文落盘（UTF-8 / LF）。"""
+    return await run_io(_write_text_file, path, text)
+
+
+async def write_text_crlf_async(path, text):
+    """章节树这类给人看的报告落盘（UTF-8 / CRLF，与改造前一致）。"""
+    return await run_io(_write_text_crlf, path, text)
+
+
+async def load_index_async(root):
+    return await run_io(load_index, root)
+
+
+async def save_index_async(root, data):
+    return await run_io(save_index, root, data)
+
+
+async def load_config_async():
+    return await run_io(load_config)
+
+
+async def save_config_async(cfg):
+    return await run_io(save_config, cfg)
+
+
+async def load_rules_pack_async(path):
+    return await run_io(load_rules_pack, path)
+
+
+async def save_rules_pack_async(path, enabled, custom, name=""):
+    return await run_io(save_rules_pack, path, enabled, custom, name)
+
+
+# ---- 导出 --------------------------------------------------------------
+
+async def save_txt_async(chapters, path, merge=True):
+    return await run_io(save_txt, chapters, path, merge)
+
+
+async def write_epub_async(path, title, author, chapters, cover=None,
+                           theme=DEFAULT_THEME, images=None, lang="zh"):
+    return await run_io(write_epub, path, title, author, chapters,
+                        cover, theme, images, lang)
+
+
+async def write_clean_summary_async(path, books, rules=None, lang="zh", custom=None):
+    return await run_io(write_clean_summary, path, books, rules, lang, custom)
+
+
+# ---- 封面 --------------------------------------------------------------
+
+async def make_cover_async(title, author="", size=COVER_SIZE,
+                           style=DEFAULT_COVER_STYLE):
+    return await run_io(make_cover, title, author, size, style)
+
+
+async def cover_for_book_async(txt_path, title, author="", mode="auto",
+                               outdir="", style=DEFAULT_COVER_STYLE):
+    return await run_io(cover_for_book, txt_path, title, author, mode, outdir, style)
+
+
+async def prepare_cover_image_async(path, max_side=1600, quality=88):
+    return await run_io(prepare_cover_image, path, max_side, quality)
+
+
+async def download_cover_image_async(url, dest_path, timeout=IMG_DL_TIMEOUT):
+    return await run_io(download_cover_image, url, dest_path, timeout)
+
+
+# ---- 插图联网（并发）---------------------------------------------------
+
+async def _img_fetch_async(url, timeout=IMG_TIMEOUT, want_body=False, limit=0):
+    """_img_fetch 的协程版：urlopen 是阻塞调用，交给线程池。"""
+    return await run_io(_img_fetch, url, timeout, want_body, limit)
+
+
+async def _img_content_type_async(url, timeout=IMG_TIMEOUT):
+    return (await _img_fetch_async(url, timeout))[0]
+
+
+async def _is_image_url_async(url, timeout=IMG_TIMEOUT):
+    return await _img_content_type_async(url, timeout) in IMG_MIMES
+
+
+async def _fetch_image_async(url, timeout=IMG_DL_TIMEOUT):
+    """请求并判定是不是插图，返回 (Content-Type, 字节, 后缀)，语义同 _fetch_image。"""
+    return await run_io(_fetch_image, url, timeout)
+
+
+async def _download_image_async(url, timeout=IMG_DL_TIMEOUT):
+    return await run_io(_download_image, url, timeout)
+
+
+async def prefetch_images_async(text, timeout=IMG_DL_TIMEOUT, stats=None,
+                               progress=None, report=None,
+                               concurrency=IMG_CONCURRENCY,
+                               state=None, deadline=None):
+    """prefetch_images 的协程版：一批链接同时请求，其余行为（顺序、内存上限、
+    进度与逐条日志、stats 字段）与同步版完全一致。
+
+    调度：把候选链接切成 concurrency 条一批，批内 asyncio.gather 并发、
+    批与批之间串行；结果按「批内顺序」回填，所以日志顺序与落盘编号不随
+    网络快慢而变。整体到点（deadline）后不再发新请求，
+    已拿到的结果照常返回，state["timeout"] 置真。
+    """
+    urls = [u for u in image_links_in_text(text) if _img_worth_trying(u)][:IMG_MAX_TRIES]
+    total = len(urls)
+    st = _task_state(state, total)
+    deadline = _task_deadline(total, timeout, concurrency, deadline)
+    out = {}
+    held = 0
+    gate = _Gate(concurrency)
+    done = 0
+    _img_report(report, 0, total, "", True, "", "")      # 开跑通知：只带总数
+
+    async def one(url):
+        if _past(deadline):              # 排到队尾时预算已经用完：这一条不再发
+            return None
+        async with gate:                                  # 限流：同时在飞的请求数有上限
+            return url, await _fetch_image_async(url, timeout)
+
+    for chunk in _chunks(urls, concurrency):
+        if held >= IMG_PREFETCH_BYTES:
+            # 图太多的书不硬撑内存：剩下的照旧由清洗校验、由下载另取一次
+            break
+        if _past(deadline):
+            if st is not None:
+                st["timeout"] = True
+            break
+        for item in await asyncio.gather(*(one(u) for u in chunk)):
+            if item is None:             # 到点被跳过的那几条
+                if st is not None:
+                    st["timeout"] = True
+                continue
+            url, hit = item
+            held += len(hit[1])
+            out[image_key(url)] = hit
+            done += 1
+            _img_report(report, done, total, url, bool(hit[1]), hit[0], "")
+            _img_progress(progress, done, total)
+    if st is not None:
+        st["done"] = len(out)
+    if stats is not None:
+        stats["links"] = len(out)
+        stats["images"] = sum(1 for v in out.values() if v[1])
+        stats["bytes"] = held
+    return out
+
+
+async def verify_image_links_async(text, cache=None, timeout=IMG_TIMEOUT,
+                                   progress=None, stop=None,
+                                   concurrency=IMG_CONCURRENCY,
+                                   state=None, deadline=None):
+    """verify_image_links 的协程版：一批链接并发校验，进度回调仍在事件循环里
+    按正文顺序逐个触发；stop() 在每批之前问一次，按「停止」不会再多发请求。
+
+    调度同 prefetch_images_async（批内 gather 并发、批间串行）；
+    整体预算按待校验条数折算，到点后不再发新请求，state["timeout"] 置真。
+    """
+    urls = [u for u in image_links_in_text(text) if _img_worth_trying(u)]
+    out = {} if cache is None else cache
+    pending = []
+    seen = set()
+    for url in urls:
+        key = image_key(url)
+        if key in out or key in seen:      # 同一条链接只校验一次（同同步版）
+            continue
+        seen.add(key)
+        pending.append((key, url))
+    total = len(pending)
+    st = _task_state(state, total)      # 只算真要去请求的：命中缓存的不占时间
+    deadline = _task_deadline(total, timeout, concurrency, deadline)
+    done = 0
+    gate = _Gate(concurrency)
+
+    async def one(key, url):
+        if _past(deadline):
+            return None
+        async with gate:
+            return key, url, await _img_content_type_async(url, timeout)
+
+    for chunk in _chunks(pending, concurrency):
+        if stop is not None and stop():
+            break
+        if _past(deadline):
+            if st is not None:
+                st["timeout"] = True
+            break
+        for item in await asyncio.gather(*(one(k, u) for k, u in chunk)):
+            if item is None:                 # 到点被跳过的那几条
+                if st is not None:
+                    st["timeout"] = True
+                continue
+            key, url, ctype = item
+            ok = ctype in IMG_MIMES
+            out[key] = ok
+            done += 1
+            if progress is not None:
+                try:
+                    progress(done, total, url, ok, ctype)
+                except Exception:          # 回调是界面代码，出错不该毁掉校验
+                    pass
+    if st is not None:
+        st["done"] = done
+    return out
+
+
+async def download_images_async(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=None,
+                                progress=None, report=None,
+                                concurrency=IMG_CONCURRENCY,
+                                state=None, deadline=None):
+    """download_images 的协程版。
+
+    先并发下载、再按正文顺序落盘：001.jpg、002.png … 的编号和串行版逐张一致，
+    网络那一段的等待时间则按并发数缩短。转码（webp/gif/bmp → jpg）与写盘同样
+    走线程池，不会把事件循环卡在 PIL 或磁盘上。
+
+    调度同 prefetch_images_async；整体到点后不再发新请求，已下好的图照常返回，
+    state["timeout"] 置真（部分成功好过整批作废）。
+    """
+    urls = [u for u in image_links_in_text(text) if _img_worth_trying(u)]
+    if stats is not None:
+        stats["links"] = len(urls)      # 与串行版一致：记全部候选，不是截断后的
+        stats["saved"] = 0
+    if not urls:
+        return {}
+    try:
+        os.makedirs(dest_dir, exist_ok=True)
+    except OSError:
+        return {}
+    out = {}
+    total = min(len(urls), IMG_MAX_TRIES)   # 满篇推广链接的书不该把导出卡在这里
+    urls = urls[:total]
+    st = _task_state(state, total)
+    deadline = _task_deadline(total, timeout, concurrency, deadline)
+    _img_report(report, 0, total, "", True, "", "")     # 开跑通知：只带总数
+    gate = _Gate(concurrency)
+    done = 0
+    n = 0
+
+    async def one(url):
+        if _past(deadline):
+            return None
+        async with gate:
+            return url, await _download_image_async(url, timeout)
+
+    for chunk in _chunks(urls, concurrency):
+        if _past(deadline):
+            if st is not None:
+                st["timeout"] = True
+            break
+        for item in await asyncio.gather(*(one(u) for u in chunk)):
+            if item is None:            # 到点被跳过的那几条
+                if st is not None:
+                    st["timeout"] = True
+                continue
+            url, (data, ext, ctype) = item
+            saved = ""
+            if data:
+                data, ext = await run_io(_to_jpeg, data, ext)   # 统一转 jpg
+                path = os.path.join(dest_dir, "%03d%s" % (n + 1, ext))
+                try:
+                    await run_io(_write_bytes, path, data)
+                    n += 1
+                    out[image_key(url)] = path
+                    saved = os.path.basename(path)
+                except OSError:
+                    pass                       # 写不进去就跳过这一张
+            done += 1
+            _img_report(report, done, total, url, bool(saved), ctype, saved)
+            _img_progress(progress, done, total)
+    if st is not None:
+        st["done"] = done
+    if stats is not None:
+        stats["saved"] = len(out)
+    return out
+
+
+async def save_images_async(prefetch, text, dest_dir, stats=None):
+    """save_images 的协程版：只有写盘，整段丢线程池，编号顺序与同步版一致。"""
+    return await run_io(save_images, prefetch, text, dest_dir, stats)

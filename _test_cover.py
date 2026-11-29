@@ -15,6 +15,7 @@
 
 用法：python _test_cover.py   （不需要联网；图片走本机临时 HTTP 服务）
 """
+import asyncio
 import atexit
 import http.server
 import os
@@ -404,7 +405,16 @@ check("状态行提示统一换过", picker._status.cget("text"),
       S["cover_style_all"].format(jzcore.cover_style_name("ink", app.lang)))
 
 # 单本换内置封面（右键子菜单）：只影响这一本
+# （PIL 画封面在后台协程里，等它把新图送回主线程）
 picker.set_default(1, "cinnabar")
+deadline = time.time() + 15
+while time.time() < deadline:
+    root.update()
+    _got = picker.covers.get(_book_key(p2))
+    if (_got and _got[0] != p2_before
+            and picker.pins.get(_book_key(p2)) == "cinnabar"):
+        break
+    time.sleep(0.02)
 check("单本换成朱印", picker.pins.get(_book_key(p2)), "cinnabar")
 check("单本换风格不动别的书", picker.covers[_book_key(p1)][0], p1_before)
 check("状态行提示单本换过", picker._status.cget("text"),
@@ -420,6 +430,13 @@ try:
     picker.pick_image(1)
 finally:
     filedialog.askopenfilename = _old_pick
+# 转格式在后台协程里做：等状态行落成文件名，说明结果已经贴回卡片
+deadline = time.time() + 15
+while time.time() < deadline:
+    root.update()
+    if picker._status.cget("text") == "pick.png":
+        break
+    time.sleep(0.02)
 got = picker.covers[_book_key(p2)]
 truth("本地图片已换到这本书上", got is not None)
 check("换成 JPEG（有 Pillow）", got[2] if got else "",
@@ -540,9 +557,9 @@ for tag, rules in (("校验+下载合并", ["imgkeep", "imgcheck"]),
     out_img = os.path.join(BASE, "out_img_" + ("a" if "imgcheck" in rules else "b"))
     app.books = [img_book]
     app.logbox.delete("1.0", "end")
-    app.run_worker([img_book], ["epub"], "new", out_img, rules, None,
-                   theme=jzcore.DEFAULT_THEME, covers=None, img_dl=True,
-                   want_sum=False)
+    asyncio.run(app.run_worker([img_book], ["epub"], "new", out_img, rules, None,
+                               theme=jzcore.DEFAULT_THEME, covers=None, img_dl=True,
+                               want_sum=False))
     root.update()
     app.poll()                      # 把队列里的日志（含进度行）刷进日志框
     root.update()
@@ -565,9 +582,10 @@ HITS[:] = []
 out_img_sum = os.path.join(BASE, "out_img_sum")
 app.books = [img_book]
 # 用「校验 + 下载合并」这条路：图片来自 prefetch_images，走 save_images 落盘
-app.run_worker([img_book], [], "new", out_img_sum, ["imgkeep", "imgcheck"], None,
-               theme=jzcore.DEFAULT_THEME, covers=None, img_dl=True,
-               want_sum=True)
+asyncio.run(app.run_worker([img_book], [], "new", out_img_sum,
+                           ["imgkeep", "imgcheck"], None,
+                           theme=jzcore.DEFAULT_THEME, covers=None, img_dl=True,
+                           want_sum=True))
 root.update()
 app.poll()
 root.update()

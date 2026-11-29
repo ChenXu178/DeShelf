@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
-"""端到端流程测试：真实调用 App.run_worker，覆盖 输出到新目录 / 原地覆盖 两种去向。"""
+"""端到端流程测试：真实调用 App.run_worker，覆盖 输出到新目录 / 原地覆盖 两种去向。
+
+run_worker / chap_worker 已改成协程（见 jzasync），测试里用 asyncio.run 跑一遍，
+与界面投递到后台事件循环等价。
+"""
+import asyncio
 import atexit
 import http.server
 import os
@@ -31,9 +36,11 @@ from Juanzhi_Desktop import App, TEXTS
 
 # 导出章节树会弹提示框：测试里改成记录，别卡住
 _errors = []
+_infos = []      # 记录「提示已弹出」：导出是后台协程，靠它判断收尾时机
 
 
 def _stub_showinfo(*a, **k):
+    _infos.append(a)
     return None
 
 
@@ -110,6 +117,19 @@ def check(label, got, want):
         fails.append(label)
 
 
+def pump_until(cond, label, timeout=30):
+    """等后台协程把结果送回主线程：协程在事件循环线程里跑，界面靠 poll 收结果。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        root.update()
+        if cond():
+            return True
+        time.sleep(0.02)
+    fails.append(label)
+    print("  [FAIL] %s -> 超时 %ds" % (label, timeout))
+    return False
+
+
 root = tk.Tk()
 app = App(root)
 root.update_idletasks()
@@ -132,7 +152,8 @@ app.fmt_vars["merge"].set(True)
 app.fmt_vars["split"].set(False)
 app.mode_var.set("new")
 app.sum_var.set(True)
-app.run_worker(books, ["epub", "merge"], "new", OUT, app.active_rules(), None)
+asyncio.run(app.run_worker(books, ["epub", "merge"], "new", OUT,
+                           app.active_rules(), None))
 root.update()
 
 produced = sorted(os.listdir(OUT))
@@ -203,7 +224,7 @@ info = jzcore.scan_file(f4)
 info["rel"] = os.path.basename(f4)
 ip_books.append(info)
 app.books = ip_books
-app.run_worker(ip_books, [], "inplace", None, app.active_rules(), None)
+asyncio.run(app.run_worker(ip_books, [], "inplace", None, app.active_rules(), None))
 root.update()
 
 check(".bak 备份已生成", os.path.exists(f4 + ".bak"), True)
@@ -218,7 +239,7 @@ print("\n== 场景3：仅导出（不落盘整理后 TXT）==")
 OUT2 = os.path.join(BASE, "out_仅导出")
 app.out_var.set(OUT2)
 app.fmt_vars["merge"].set(False)
-app.run_worker([books[2]], ["epub"], "none", OUT2, [], None)
+asyncio.run(app.run_worker([books[2]], ["epub"], "none", OUT2, [], None))
 root.update()
 got = sorted(os.listdir(OUT2))
 print("  输出目录：", got)
@@ -264,8 +285,10 @@ app._fill_chap_pick()
 app.chap_pick_text.set(tree_info["title"])
 TREE_OUT = os.path.join(BASE, "out_章节树")
 app.out_var.set(TREE_OUT)
+for _i in app.tv_chap.get_children():   # 先清空，下面等「结果回到表格」才可靠
+    app.tv_chap.delete(_i)
 app.preview_chap()
-root.update()
+pump_until(lambda: len(app.tv_chap.get_children()) > 0, "试分结果回到表格")
 
 rows = app.tv_chap.get_children()
 vals = [app.tv_chap.item(i, "values") for i in rows]
@@ -280,9 +303,10 @@ check("缺章文案", vals[7][3], "第2章缺失/顺序错误")
 check("缺章整行标红", app.tv_chap.item(rows[7], "tags"), ("bad",))
 check("正常行不着色", len(app.tv_chap.item(rows[2], "tags")), 0)
 
-app.export_chap_tree()
-root.update()
 tree_txt = os.path.join(TREE_OUT, os.path.splitext(tree_info["name"])[0] + "_章节树.txt")
+_n0 = len(_infos)
+app.export_chap_tree()
+pump_until(lambda: len(_infos) > _n0, "章节树导出提示")
 check("导出文件已生成", os.path.exists(tree_txt), True)
 body_tree = open(tree_txt, encoding="utf-8").read()
 check("导出标题行", body_tree.splitlines()[0], "章节树导出")
@@ -295,11 +319,14 @@ check("导出带校验结果", "第2章缺失/顺序错误" in body_tree, True)
 # 英文模式下：文件名后缀与内容都要变英文
 app.lang = "en"
 app.S = TEXTS["en"]
+for _i in app.tv_chap.get_children():
+    app.tv_chap.delete(_i)
 app.preview_chap()
-root.update()
-app.export_chap_tree()
-root.update()
+pump_until(lambda: len(app.tv_chap.get_children()) > 0, "英文试分结果回到表格")
 tree_en = os.path.join(TREE_OUT, os.path.splitext(tree_info["name"])[0] + "_chapter_tree.txt")
+_n0 = len(_infos)
+app.export_chap_tree()
+pump_until(lambda: len(_infos) > _n0, "英文章节树导出提示")
 check("英文后缀文件名", os.path.exists(tree_en), True)
 body_en = open(tree_en, encoding="utf-8").read()
 check("英文导出标题", body_en.splitlines()[0], "Chapter tree export")
@@ -317,7 +344,7 @@ app._chap_cols(True)
 for i in app.tv_chap.get_children():
     app.tv_chap.delete(i)
 app._chap_rows = {}
-app.chap_worker(app.books, "", app.active_rules())      # 同步跑一遍后台逻辑
+asyncio.run(app.chap_worker(app.books, "", app.active_rules()))   # 跑一遍后台逻辑
 app.poll()
 rows = app.tv_chap.get_children()
 vals = [app.tv_chap.item(i, "values") for i in rows]
@@ -343,6 +370,7 @@ app.on_chap_double(_Ev((box[1] if box else 1) + 2))
 root.update()
 check("双击后回到单本模式", app._chap_batch, False)
 check("双击后下拉框切到该书", app.chap_pick_text.get(), tree_info["title"])
+pump_until(lambda: len(app.tv_chap.get_children()) == 10, "双击后章节明细回到表格")
 check("双击后列表变成章节明细", len(app.tv_chap.get_children()), 10)
 check("双击后表头恢复章节标题", app.tv_chap.heading("title", "text"), TEXTS["zh"]["col_chap_title"])
 
@@ -353,7 +381,7 @@ for i in app.tv_chap.get_children():
     app.tv_chap.delete(i)
 app._chap_rows = {}
 app._pending_chap_jump = None
-app.chap_worker(app.books, "", app.active_rules())
+asyncio.run(app.chap_worker(app.books, "", app.active_rules()))
 app.poll()
 rows = app.tv_chap.get_children()
 check("重铺批量行", len(rows), 2)
@@ -373,6 +401,7 @@ check("日志说明先停再跳", "已停止批量试分" in app.logbox.get("1.0
 
 app.on_done(("chap", 2, 20, 0, True, 1))   # 后台任务收尾（停止后照常回调）
 root.update()
+pump_until(lambda: app._chap_view_path == app.books[1]["path"], "跳转到双击的那本书")
 check("停稳后待跳转已消费", app._pending_chap_jump, None)
 check("停稳后切到单本模式", app._chap_batch, False)
 check("停稳后跳转到该书", app._chap_view_path, app.books[1]["path"])
@@ -416,9 +445,9 @@ img_book = jzcore.scan_file(p_img)
 img_book["rel"] = "图册.txt"
 OUT_IMG = os.path.join(BASE, "out_img")
 app.cancel = False          # 上一场景试过「停止」，这里要清掉再跑
-app.run_worker([img_book], [], "new", OUT_IMG, ["imgkeep"], None,
-               theme=jzcore.DEFAULT_THEME, covers=None, img_dl=True,
-               want_sum=True)
+asyncio.run(app.run_worker([img_book], [], "new", OUT_IMG, ["imgkeep"], None,
+                           theme=jzcore.DEFAULT_THEME, covers=None, img_dl=True,
+                           want_sum=True))
 root.update()
 app.poll()
 root.update()

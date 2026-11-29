@@ -35,6 +35,19 @@ def check(label, w, minw, minh):
         fails.append(label)
 
 
+def pump_until(cond, label, timeout=30):
+    """等后台协程把结果送回主线程（试分/已清洗内容都改成后台算了）。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        root.update()
+        if cond():
+            return True
+        time.sleep(0.02)
+    fails.append(label)
+    print("  [FAIL] %s -> 超时 %ds" % (label, timeout))
+    return False
+
+
 root = tk.Tk()
 app = App(root)
 root.geometry("1080x720")
@@ -119,7 +132,7 @@ if n and len(list(app.cb_chap["values"])) != len(app.books):
 else:
     print("  [OK]   试分书下拉已同步书库（%d 项）" % len(list(app.cb_chap["values"])))
 app.preview_chap()
-root.update()
+pump_until(lambda: len(app.tv_chap.get_children()) > 0, "试分结果回到表格")
 cnt = len(app.tv_chap.get_children())
 print("  分章结果：%s" % app.chap_var.get())
 if cnt <= 0:
@@ -161,7 +174,12 @@ for _b, _s in _saved_sel:
 app.books.insert(0, _ck)
 _before_tops = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
 app.show_cleaned_items()
-root.update()
+# 点下去到弹窗出来之间按钮要置灰：既防重复点，也让人看得出「点到了」
+uick("计算期间按钮置灰", "disabled" in app.btn_cleaned.state(), True)
+pump_until(lambda: len([w for w in root.winfo_children()
+                        if isinstance(w, tk.Toplevel)]) > len(_before_tops),
+           "已清洗内容弹窗弹出")
+uick("弹窗出来按钮恢复可点", "disabled" in app.btn_cleaned.state(), False)
 _tops = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
 uick("点按钮弹出窗口", len(_tops) - len(_before_tops), 1)
 _tv = getattr(app, "_cleaned_tv", None)
@@ -207,6 +225,46 @@ if _dlg:
 app.books.remove(_ck)
 for _b, _s in _saved_sel:
     _b["sel"] = _s
+
+print("\n== 页2c 清洗前/后预览：自动换行 ==")
+_t_pre, _t_post = app.txt_before, app.txt_after
+uick("清洗前开启自动换行", _t_pre.cget("wrap"), "word")
+uick("清洗后开启自动换行", _t_post.cget("wrap"), "word")
+uick("两栏换行设置一致", _t_pre.cget("wrap"), _t_post.cget("wrap"))
+
+# 灌一条超长行（中文 + 不可断的长网址）：应折成多行显示，而不是横向溢出被截掉
+_long = "中文长行测试" * 12 + " 图片：http://example.com/" + "x" * 120
+for _t in (_t_pre, _t_post):
+    _t.configure(state="normal")
+    _t.delete("1.0", "end")
+    _t.insert("1.0", _long)
+    _t.configure(state="disabled")
+root.update()
+root.update_idletasks()
+
+
+def _disp_lines(t):
+    """第一逻辑行实际占了多少个显示行：>1 说明确实折行了。"""
+    got = t.count("1.0", "1.end", "displaylines")
+    return got[0] if got else 0
+
+
+uick("清洗前长行折成多行", _disp_lines(_t_pre) > 1, True)
+uick("清洗后长行折成多行", _disp_lines(_t_post) > 1, True)
+
+# 窗口变窄 → 折行位置跟着变（显示行数变多），两栏同步自适应
+_n0 = (_disp_lines(_t_pre), _disp_lines(_t_post))
+_w0 = root.winfo_width()
+root.geometry("760x700")
+root.update()
+root.update_idletasks()
+_n1 = (_disp_lines(_t_pre), _disp_lines(_t_post))
+uick("变窄后清洗前重新折行", _n1[0] > _n0[0], True)
+uick("变窄后清洗后重新折行", _n1[1] > _n0[1], True)
+uick("两栏折行行数一致（同宽同字体）", _n1[0], _n1[1])
+root.geometry("%dx700" % _w0)
+root.update()
+root.update_idletasks()
 
 print("\n== 页3b 跳转异常位置 ==")
 jump = app.btn_chap_jump
