@@ -19,3 +19,4 @@ web/_ui_shot.png
 *.bak_v1*
 
 .idea/
+test/

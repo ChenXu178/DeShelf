@@ -9,6 +9,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+# 断言里的表头/按钮文案都按中文界面写：固定语言，别被用户配置或上个测试
+# （_test_bilingual 会切换语言）带成英文，导致误报失败
+os.environ["JUANZHI_LANG"] = "zh"
 import tkinter as tk
 from tkinter import ttk
 
@@ -159,9 +162,36 @@ uick("列表行数与明细一致", len(_tv.get_children()) if _tv else 0, len(_
 uick("第一行三段齐全",
      [len(_tv.item(i, "values")) for i in (_tv.get_children()[:1] if _tv else [])],
      [3] if _ck_rows else [])
+
+
+def _btn_styles(win):
+    """弹窗里所有 ttk 按钮的 (文字, 样式)，用来核对配色是否与其它弹窗一致。"""
+    got = []
+    for c in win.winfo_children():
+        if c.winfo_class() == "TButton":
+            got.append((str(c.cget("text")), str(c.cget("style"))))
+        got += _btn_styles(c)
+    return got
+
+
+_popup = [w for w in _tops if w not in _before_tops]
+_popup = _popup[0] if _popup else None
+uick("已清洗内容的关闭按钮用次级样式",
+     ("关闭", "Soft.TButton") in (_btn_styles(_popup) if _popup else []), True)
 for _w in _tops:
     if _w not in _before_tops:
         _w.destroy()
+
+# 自定义规则弹窗：确定=主操作（实心蓝），取消=次操作（浅蓝描边）
+app.edit_custom()
+root.update()
+_dlg = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+_dlg = _dlg[-1] if _dlg else None
+_btns = _btn_styles(_dlg) if _dlg else []
+uick("自定义规则确定用主样式", ("确定", "Accent.TButton") in _btns, True)
+uick("自定义规则取消用次样式", ("取消", "Soft.TButton") in _btns, True)
+if _dlg:
+    _dlg.destroy()
 app.books.remove(_ck)
 for _b, _s in _saved_sel:
     _b["sel"] = _s
@@ -315,6 +345,54 @@ del app.theme_by_id["__long__"], app.theme_by_id["__short__"]
 app.theme_id = real_id
 app._refresh_theme_btn()
 root.update()
+
+print("\n== 按钮配色（无白底、三级层次、文字可读）==")
+_st = ttk.Style()
+
+
+def _buttons(w, out):
+    for c in w.winfo_children():
+        if c.winfo_class() == "TButton":
+            out.append(c)
+        _buttons(c, out)
+
+
+_btns = []
+_buttons(root, _btns)
+_bg = {}
+for _b in _btns:
+    _sn = str(_b.cget("style")) or "TButton"
+    _bg.setdefault(str(_st.lookup(_sn, "background") or "").upper(), []).append(_sn)
+print("  按钮 %d 个，背景分布：%s" % (len(_btns), {k: len(v) for k, v in _bg.items()}))
+ui("没有白底按钮", not [k for k in _bg if k in ("", "#FFFFFF", "WHITE")])
+ui("主操作按钮存在（Accent / Go）",
+   any(s in ("Accent.TButton", "Go.TButton") for v in _bg.values() for s in v))
+ui("次操作按钮存在（Soft）", any("Soft.TButton" in v for v in _bg.values()))
+ui("兜底样式已着色", str(_st.lookup("TButton", "background")).upper() != "#FFFFFF")
+
+
+def _lum(hexs):
+    """相对亮度（WCAG 2.0），用于算文字与背景的对比度。"""
+    h = (hexs or "").lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+    def f(c):
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+
+
+def _ratio(fg, bg):
+    a, b = sorted((_lum(fg), _lum(bg)), reverse=True)
+    return (a + 0.05) / (b + 0.05)
+
+
+for _name in ("TButton", "Soft.TButton", "Accent.TButton", "Go.TButton"):
+    _fg = str(_st.lookup(_name, "foreground"))
+    _bgc = str(_st.lookup(_name, "background"))
+    _r = _ratio(_fg, _bgc)
+    ui("%s 对比度 %.1f:1（>=4.5）" % (_name, _r), _r >= 4.5,
+       "  %s on %s" % (_fg, _bgc))
 
 print("\n== 工具函数 ==")
 cases = [("第1章/楔子", "第1章楔子"), ("", "未命名"), ("  a/b:c*d?e  ", "abcde")]

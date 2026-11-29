@@ -50,6 +50,10 @@ BLUE = "#2F6FB0"
 BLUE_D = "#24598F"
 GREEN = "#2E8B57"
 GREEN_D = "#237043"
+# 实心绿按钮（Go.TButton）单独一档更深的白字底色：GREEN 还要兼作白底上的提示文字，
+# 用它铺按钮时白字对比度只有 4.2:1，不到 WCAG AA 的 4.5:1。
+GREEN_BTN = "#2A804F"
+GREEN_BTN_D = "#22703F"
 RED = "#C0392B"
 HOVER = "#E8EBEF"
 PRESS = "#DDE2E7"
@@ -3359,22 +3363,26 @@ class App:
         st.configure("Card.TLabelframe.Label", background=CARD, foreground=MUTED,
                      font=FONT_S)
 
-        # ---- 按钮：默认描边白底，主按钮实心蓝，行动按钮实心绿 ----
-        st.configure("TButton", background="#FFFFFF", foreground=INK,
-                     bordercolor="#C3C8CE", lightcolor="#FFFFFF",
-                     darkcolor="#FFFFFF", focuscolor="#FFFFFF",
+        # ---- 按钮：三级配色 ----
+        # 卡片是白的，按钮若也用白底（旧版 #FFFFFF），就只剩 1px 描边能看出边界，
+        # 一眼扫过去像几段文字。这里给「没写 style」的按钮一个中性浅灰蓝兜底：
+        #   主操作 = 实心蓝/绿（Accent / Go），次操作 = 浅蓝描边（Soft），
+        #   其余 = 中性灰蓝（本样式）。层次自上而下递减，且都明显区别于 CARD。
+        st.configure("TButton", background="#E9EEF4", foreground=INK,
+                     bordercolor="#C0CBD6", lightcolor="#E9EEF4",
+                     darkcolor="#E9EEF4", focuscolor="#E9EEF4",
                      padding=(px(10), px(4)), relief="flat",
                      borderwidth=px1)
         st.map("TButton",
-               background=[("disabled", "#F2F3F5"), ("pressed", PRESS),
-                           ("active", HOVER)],
-               lightcolor=[("pressed", PRESS), ("active", HOVER)],
-               darkcolor=[("pressed", PRESS), ("active", HOVER)],
+               background=[("disabled", "#F2F3F5"), ("pressed", "#D2DCE7"),
+                           ("active", "#DEE6EF")],
+               lightcolor=[("pressed", "#D2DCE7"), ("active", "#DEE6EF")],
+               darkcolor=[("pressed", "#D2DCE7"), ("active", "#DEE6EF")],
                foreground=[("disabled", "#A8ADB4")],
-               bordercolor=[("active", "#B4B9BF")])
+               bordercolor=[("active", "#A9B8C7")])
 
         for name, bg, bg_d in (("Accent.TButton", BLUE, BLUE_D),
-                               ("Go.TButton", GREEN, GREEN_D)):
+                               ("Go.TButton", GREEN_BTN, GREEN_BTN_D)):
             st.configure(name, background=bg, foreground="#FFFFFF",
                          bordercolor=bg_d, lightcolor=bg, darkcolor=bg,
                          focuscolor=bg, padding=(px(14), px(5)))
@@ -3546,9 +3554,10 @@ class App:
                    command=self.pick_files).pack(side="left", padx=(px(4), 0))
         ttk.Button(f, text=S["scan"], style="Accent.TButton",
                    command=self.do_scan).pack(side="left", padx=(px(4), 0))
-        ttk.Button(f, text=S["b_rescan"],
+        ttk.Button(f, text=S["b_rescan"], style="Soft.TButton",
                    command=lambda: self.do_scan(fresh=True)).pack(side="left", padx=px(4))
-        self.btn_stop = ttk.Button(f, text=S["stop"], command=self.do_stop, state="disabled")
+        self.btn_stop = ttk.Button(f, text=S["stop"], style="Soft.TButton",
+                                   command=self.do_stop, state="disabled")
         self.btn_stop.pack(side="left")
         self._cardify(f)
 
@@ -3620,9 +3629,9 @@ class App:
         # 一屏放不下时不至于把最后几条（简繁重复行等）整条裁掉且无处可看。
         bf = ttk.Frame(left)
         bf.pack(side="bottom", fill="x", padx=px(8), pady=px(8))
-        ttk.Button(bf, text=S["b_all_rules"],
+        ttk.Button(bf, text=S["b_all_rules"], style="Soft.TButton",
                    command=lambda: self.set_rules(True)).pack(side="left")
-        ttk.Button(bf, text=S["b_def_rules"],
+        ttk.Button(bf, text=S["b_def_rules"], style="Soft.TButton",
                    command=lambda: self.set_rules(None)).pack(side="left", padx=px(4))
         bf2 = ttk.Frame(left)
         bf2.pack(side="bottom", fill="x", padx=px(8))
@@ -3630,7 +3639,7 @@ class App:
                    command=self.import_rules).pack(side="left")
         ttk.Button(bf2, text=S["b_exp_rules"], style="Soft.TButton",
                    command=self.export_rules).pack(side="left", padx=px(3))
-        ttk.Button(bf2, text=S["b_edit_rules"],
+        ttk.Button(bf2, text=S["b_edit_rules"], style="Soft.TButton",
                    command=self.edit_custom).pack(side="left")
 
         wrap = ttk.Frame(left)
@@ -4426,7 +4435,7 @@ class App:
         w.title(title)
         _center_win(w, 640, 520)  # 说明窗同样按 DPR 缩放并居中
         # 按钮先占位：正文 expand=True 会把后 pack 的按钮挤成 0 高
-        ttk.Button(w, text=S["d_close"],
+        ttk.Button(w, text=S["d_close"], style="Soft.TButton",
                    command=w.destroy).pack(side="bottom", pady=px(8))
         t = tk.Text(w, wrap="word", font=FONT, padx=px(12), pady=px(10),
                     relief="flat", borderwidth=0, highlightthickness=0)
@@ -4462,7 +4471,7 @@ class App:
                    command=lambda: self._clip(full)).pack(side="left")
         ttk.Button(bar, text=S["b_copy_mit"], style="Soft.TButton",
                    command=lambda: self._clip(MIT_TEXT)).pack(side="left", padx=px(6))
-        ttk.Button(bar, text=S["d_close"],
+        ttk.Button(bar, text=S["d_close"], style="Soft.TButton",
                    command=w.destroy).pack(side="right")
 
         body = tk.Frame(w, bg=BG)
@@ -5105,8 +5114,11 @@ class App:
             self.log(msg)
             w.destroy()
 
-        ttk.Button(bar, text=S["d_ok"], command=_ok).pack(side="right")
-        ttk.Button(bar, text=S["d_cancel"], command=w.destroy).pack(side="right", padx=px(6))
+        # 与主题/封面等弹窗同一套配色：确定是主操作（实心蓝），取消是次操作（浅蓝描边）
+        ttk.Button(bar, text=S["d_ok"], style="Accent.TButton",
+                   command=_ok).pack(side="right")
+        ttk.Button(bar, text=S["d_cancel"], style="Soft.TButton",
+                   command=w.destroy).pack(side="right", padx=px(6))
 
     def _fill_before(self, text, stats):
         """左栏原文：被清洗掉的内容标红（与 Web 版预览同一套标记）。
@@ -5254,7 +5266,8 @@ class App:
         detail = tk.StringVar(value=S["cleaned_detail_none"])
         bar = ttk.Frame(w)
         bar.pack(side="bottom", fill="x", padx=px(12), pady=px(8))
-        ttk.Button(bar, text=S["d_close"], command=w.destroy).pack(side="right")
+        ttk.Button(bar, text=S["d_close"], style="Soft.TButton",
+                   command=w.destroy).pack(side="right")
         ttk.Button(bar, text=S["cleaned_copy_all"], style="Soft.TButton",
                    command=lambda: _copy("all")).pack(side="left")
         ttk.Button(bar, text=S["cleaned_copy_sel"], style="Soft.TButton",
@@ -5462,7 +5475,8 @@ class App:
         # 底栏先占位，再让列表 expand 吃剩余高度（否则按钮被挤没）
         bar = tk.Frame(w, bg=BG)
         bar.pack(side="bottom", fill="x", padx=px(10), pady=px(10))
-        ttk.Button(bar, text=S["re_close"], command=w.destroy).pack(side="right")
+        ttk.Button(bar, text=S["re_close"], style="Soft.TButton",
+                   command=w.destroy).pack(side="right")
         ttk.Button(bar, text=S["re_fill_book"], style="Soft.TButton",
                    command=lambda: fill(False)).pack(side="right", padx=px(6))
         ttk.Button(bar, text=S["re_fill_global"], style="Accent.TButton",
