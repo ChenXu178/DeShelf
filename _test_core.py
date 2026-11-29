@@ -465,6 +465,66 @@ nodes = jzcore.chapter_toc_nodes(["第1366章 番外一", "第一章 长生之�
 check("目录里番外当父节点",
       [n["title"] for n in nodes[0]["kids"]], ["第一章 长生之谜", "第二章 于我百千万次时"])
 
+print("== 13. 重复章节标题（dupchap）==")
+
+
+def dc(src, rules=("dupchap",), protect=None):
+    """按指定规则洗一遍，返回 (文本, stats)：本节的断言只看 dupchap 的行为。"""
+    st = {}
+    out, _n = jzcore.clean_text(src, list(rules), st, want_trace=True,
+                                protect_lines=protect)
+    return out, st
+
+
+check("连排标题只留第一条",
+      dc("第2章 单灵根\n第2章 单灵根\n正文一\n")[0],
+      "第2章 单灵根\n正文一\n")
+check("空行不打断连排",
+      dc("第2章 单灵根\n\n　\n第2章 单灵根\n正文一\n")[0],
+      "第2章 单灵根\n\n　\n正文一\n")
+check("三连以上也合并",
+      dc("第一章 风起\n第一章 风起\n第一章 风起\n正文\n")[0],
+      "第一章 风起\n正文\n")
+check("标题里重复章号只留一处",
+      dc("第2章 第2章 单灵根\n正文\n")[0],
+      "第2章 单灵根\n正文\n")
+check("三遍章号也收成一处",
+      dc("第2章 第2章 第2章 单灵根\n")[0], "第2章 单灵根\n")
+check("中文数字与量词也认",
+      dc("第三回 第三回 夜雨\n")[0], "第三回 夜雨\n")
+check("多级标题不动",
+      dc("第一部 第二卷 第三十一章 初出茅庐\n")[0],
+      "第一部 第二卷 第三十一章 初出茅庐\n")
+check("序号不同不合并",
+      dc("第2章 第3章 单灵根\n")[0], "第2章 第3章 单灵根\n")
+check("重复正文不动",
+      dc("他说完就走了。\n他说完就走了。\n")[0],
+      "他说完就走了。\n他说完就走了。\n")
+check("正文夹在中间不断章",
+      dc("第2章 单灵根\n正文一\n第2章 单灵根\n")[0],
+      "第2章 单灵根\n正文一\n第2章 单灵根\n")
+check("不是标题的重复行不动",
+      dc("上一页　下一页\n上一页　下一页\n")[0],
+      "上一页　下一页\n上一页　下一页\n")
+check("手工章节标题行受保护",
+      dc("第2章 单灵根\n第2章 单灵根\n正文\n",
+         protect=["第2章 单灵根"])[0],
+      "第2章 单灵根\n第2章 单灵根\n正文\n")
+check("未勾选时不改原文",
+      dc("第2章 单灵根\n第2章 单灵根\n", rules=())[0],
+      "第2章 单灵根\n第2章 单灵根\n")
+check("默认勾选", "dupchap" in jzcore.DEFAULT_ON, True)
+
+out, st = dc("第2章 第2章 单灵根\n第2章 第2章 单灵根\n　 正文  \n\n\n"
+             "请收藏本站 www.abc.com\n",
+             rules=("dupchap", "url", "site", "blank2", "trim"))
+check("与网址/空行/空白规则同用", out, "第2章 单灵根\n正文\n")
+check("删掉的标题行数", st.get("dupchap"), 1)
+check("收掉的重复序号处数", st.get("dupnum"), 2)
+check("明细里有重复标题与重复序号",
+      sorted({e["kind"] for e in st.get("trace", [])} & {"dupchap", "dupnum"}),
+      ["dupchap", "dupnum"])
+
 print()
 print("失败项：%d" % len(fails))
 for f in fails:

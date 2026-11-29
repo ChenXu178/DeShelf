@@ -155,6 +155,20 @@ check("汇总按原因统计条数",
 check("汇总统计删除的空行数",
       bool(re.search(r"共 \d+ 本书 · 清理 \d+ 条 · 删除空行 \d+ 行", sum_txt)), True)
 
+# 清洗页「已清洗内容」列表：与上面这份汇总同源（clean_text 的 trace），
+# 只是范围收成当前这一本，所以行号与规则名必须逐条对得上
+pop_title, pop_rows, pop_blank = app.cleaned_items(books[0])
+check("已清洗内容标题带书名", "斗破苍穹" in pop_title, True)
+check("已清洗内容列出被删原文",
+      any("上一页 | 返回目录 | 加入书签" == txt for _ln, _r, txt in pop_rows), True)
+check("已清洗内容记录原文行号与规则",
+      any(ln == nav_line and rule == "翻页导航残留" for ln, rule, _t in pop_rows), True)
+check("空行/空格不列成条目", [r for r in pop_rows if not r[2].strip()], [])
+check("列表每条都能在汇总里找到",
+      all(re.search(r"^\s*%d\s+%s\s+.*%s" % (ln, re.escape(rule), re.escape(txt)),
+                    sum_txt, re.M)
+          for ln, rule, txt in pop_rows), True)
+
 dp = os.path.join(OUT, "斗破苍穹.txt")
 body_out = open(dp, encoding="utf-8").read()
 check("清洗后无网址", "www.example.com" in body_out, False)

@@ -77,6 +77,9 @@ HELP_ZH = """卷帙 DeShelf 使用说明
   勾选需要的规则，点「预览效果」可以对比清洗前后的文本。
   常用组合：含网址的行 + 站点宣传行 + 翻页导航残留 + 乱码行 + 压缩连续空行。
   「删除所有空行」与「压缩连续空行」建议二选一，前者把全文压成不分段的一片。
+  「重复章节标题」把连排的同一标题只留第一条（中间只有空行/空格也算连排），
+  并把标题里写了两遍的章号收成一处：「第2章 第2章 单灵根」→「第2章 单灵根」；
+  标题按「章节節回卷篇集部」与序章/楔子/番外这类关键字认，与智能分章同一套判据。
   勾选「含网址的行」后，下面会多出「保留插图链接」「插图链接校验」两条：
   前者按后缀（jpg/jpeg/png/webp/gif）留下正文里的配图链接，后者还会逐条请求一次，
   只保留响应头 Content-Type 确实是图片的链接（返回网页的、失效的照样删掉）；
@@ -145,6 +148,11 @@ HELP_EN = """DeShelf User Guide
   corrupted lines + collapse blank runs.
   “Delete all blank lines” and “Collapse blank runs” are alternatives —
   pick one; the former squeezes the whole book into an unbroken block.
+  “Repeated chapter titles” keeps only the first of a run of identical headings
+  (blank lines and spaces between them do not count as content), and collapses a
+  chapter number written twice inside the heading: “第2章 第2章 单灵根” becomes
+  “第2章 单灵根”. Headings are recognised with the same keywords the chapter
+  splitter uses (章 节 節 回 卷 篇 集 部, 序章, 楔子, 番外).
   Ticking “Lines with URLs” reveals two more: “Keep illustration links” keeps
   picture links by suffix (jpg/jpeg/png/webp/gif), and “Verify illustration links”
   additionally requests each link and keeps only those whose Content-Type really
@@ -415,6 +423,18 @@ TEXTS = {
         "log_rules_saved": "规则已导出到 {0}",
         "log_rules_edit": "自定义规则已更新：{0} 条",
         "b_preview": "预览效果",
+        "b_cleaned": "已清洗内容",
+        "cleaned_title": "已清洗内容 · 《{0}》",
+        "cleaned_head": "共 {0} 条清理记录 · 删除空行 {1} 行（空行与空格不逐条列出）",
+        "cleaned_col_line": "原文行号",
+        "cleaned_col_rule": "匹配规则",
+        "cleaned_col_text": "文本内容",
+        "cleaned_detail": "选中内容：{0}",
+        "cleaned_detail_none": "选中一行可在此查看完整内容",
+        "cleaned_copy_sel": "复制选中",
+        "cleaned_copy_all": "复制全部",
+        "cleaned_copy_none": "未选择内容",
+        "cleaned_copied": "已复制 {0} 条",
         "b_clean_apply": "应用到所选书籍",
         "d_rule_none": "未选择清洗规则", "d_rule_none_msg": "请至少勾选一条清洗规则后再应用。",
         "prog_clean": "清洗 {0}/{1}：《{2}》",
@@ -425,6 +445,7 @@ TEXTS = {
         "cmp_var": "删除 {0} 行，{1} → {2} 字",
         "cmp_var_cut": "删除 {0} 行、另 {3} 行只裁了行尾网址，{1} → {2} 字",
         "cmp_jsdup": "（其中简繁重复 {0} 行）",
+        "cmp_dupchap": "（重复章节标题 {0} 行、重复序号 {1} 处）",
         "cmp_img": "，保留插图链接 {0} 行",
         "cmp_merge": "，合并断行 {0} 处",
         "cmp_glue": "，标点接回上一行 {0} 处",
@@ -725,6 +746,19 @@ TEXTS = {
         "log_rules_saved": "Rules exported to {0}",
         "log_rules_edit": "Custom rules updated: {0}",
         "b_preview": "Preview",
+        "b_cleaned": "Cleaned items",
+        "cleaned_title": "Cleaned items \u00b7 {0}",
+        "cleaned_head": "{0} removed item(s) \u00b7 {1} blank line(s) removed "
+                        "(blank lines and spaces are not listed one by one)",
+        "cleaned_col_line": "Src line",
+        "cleaned_col_rule": "Matched rule",
+        "cleaned_col_text": "Removed text",
+        "cleaned_detail": "Selected: {0}",
+        "cleaned_detail_none": "Select a row to see its full text here",
+        "cleaned_copy_sel": "Copy selected",
+        "cleaned_copy_all": "Copy all",
+        "cleaned_copy_none": "Nothing selected",
+        "cleaned_copied": "{0} item(s) copied",
         "b_clean_apply": "Apply to selected books",
         "d_rule_none": "No cleaning rule", "d_rule_none_msg": "Tick at least one cleaning rule first.",
         "prog_clean": "Cleaning {0}/{1}: {2}",
@@ -735,6 +769,7 @@ TEXTS = {
         "cmp_var": "{0} lines removed, {1} → {2} chars",
         "cmp_var_cut": "{0} lines removed, {3} more only had a trailing URL trimmed, {1} → {2} chars",
         "cmp_jsdup": " ({0} of them were script duplicates)",
+        "cmp_dupchap": " ({0} repeated chapter title(s), {1} repeated chapter number(s))",
         "cmp_img": ", {0} illustration links kept",
         "cmp_merge": ", {0} line breaks joined",
         "cmp_glue": ", {0} punctuation marks pulled back up",
@@ -3726,6 +3761,10 @@ class App:
         btnrow.pack(fill="x")
         ttk.Button(btnrow, text=S["b_preview"], style="Accent.TButton",
                    command=self.preview_clean).pack(side="left")
+        # 「已清洗内容」：不点导出也能逐条核对这本书被删掉/挖掉了什么
+        self.btn_cleaned = ttk.Button(btnrow, text=S["b_cleaned"], style="Soft.TButton",
+                                      command=self.show_cleaned_items)
+        self.btn_cleaned.pack(side="left", padx=(px(6), 0))
         self.btn_clean_apply = ttk.Button(btnrow, text=S["b_clean_apply"],
                                           style="Go.TButton",
                                           command=self.start_clean)
@@ -5134,6 +5173,10 @@ class App:
         msg = S[key].format(removed, len(text), len(cleaned), cut)
         if dup:
             msg += S["cmp_jsdup"].format(dup)
+        dupch = stats.get("dupchap", 0)
+        dupno = stats.get("dupnum", 0)
+        if dupch or dupno:
+            msg += S["cmp_dupchap"].format(dupch, dupno)
         img_kept = stats.get("img", 0)
         if img_kept:
             msg += S["cmp_img"].format(img_kept)
@@ -5151,8 +5194,125 @@ class App:
             if "unwrap" not in rules and scan["blocks"]:
                 msg += S["cmp_hint_wrap"].format(scan["blocks"])
         self.cmp_var.set(msg)
-        self.log("《%s》规则 %d 条，删除 %d 行，只裁行尾 %d 行，简繁重复 %d 行，合并断行 %d 处"
-                 % (b["title"], len(rules), removed, cut, dup, merged))
+        self.log("《%s》规则 %d 条，删除 %d 行，只裁行尾 %d 行，简繁重复 %d 行，重复标题 %d 行，合并断行 %d 处"
+                 % (b["title"], len(rules), removed, cut, dup, dupch, merged))
+
+    def cleaned_items(self, b):
+        """当前书被清洗掉的内容 → (书名, [(行号, 规则名, 内容)], 删除空行数)。
+
+        明细与导出时写的「清洗内容汇总.txt」同源：都取 clean_text 的
+        stats["trace"]，规则名也走汇总那套取名（jzcore.trace_reason），所以
+        列表里的每一行都能在汇总文件里逐字找到。空行与纯空格不列条目，
+        只统计数量。
+        规则取当前勾选、现读盘现算：改完勾选再看就是最新结果（与「预览效果」
+        一样不吃旧快照；导出走 _clean_trace，那是有意复用清洗时的明细）。
+        """
+        lang = "en" if self.lang == EN else "zh"
+        stats = {}
+        # 手工章节的标题行不许被算成“被清洗掉”：与导出时同样交给 protect_lines
+        jzcore.clean_text(
+            jzcore.load_text(b["path"]), self.active_rules(), stats,
+            self.custom_rules, want_trace=True,
+            protect_lines=_chap_protect(jzcore.manual_records(b.get("chap_add"))))
+        rows = [(e.get("line"), jzcore.trace_reason(e, lang), e.get("text") or "")
+                for e in (stats.get("trace") or [])]
+        title = b.get("title") or os.path.splitext(b.get("name") or "")[0]
+        return title, rows, int(stats.get("blank") or 0)
+
+    def show_cleaned_items(self):
+        """弹窗用列表列出当前书被清洗掉的内容：行号 / 匹配规则 / 文本内容。
+
+        数据与「生成清洗内容汇总」同源（见 cleaned_items），空行与空格不进
+        列表、只在抬头统计。Treeview 一列放不下长内容，所以列表下方跟着选中
+        行显示完整文本；底部可复制选中行或整份列表（制表符分隔，可直接粘进
+        表格软件）。
+        """
+        S = self.S
+        b = self.first_selected()
+        if not b:
+            messagebox.showinfo(S["d_no_sel"], S["d_no_sel_msg"])
+            return
+        try:
+            title, rows, blank = self.cleaned_items(b)
+        except Exception as e:
+            messagebox.showerror(S["d_preview_fail"], str(e))
+            return
+
+        w = tk.Toplevel(self.root)
+        w.title(S["cleaned_title"].format(title))
+        w.configure(bg=BG)
+        w.transient(self.root)
+        _center_win(w, 820, 560)
+
+        head = ttk.Label(w, text=S["cleaned_head"].format(len(rows), blank),
+                         foreground=MUTED, font=FONT_S, justify="left", anchor="w")
+        head.pack(fill="x", padx=px(12), pady=(px(10), px(4)))
+        head.bind("<Configure>", _wrap_label)
+
+        # 底部按钮、选中行全文先占底边：中间列表 expand=True，后 pack 的控件会被挤成 0 高
+        hint = tk.StringVar(value="")
+        detail = tk.StringVar(value=S["cleaned_detail_none"])
+        bar = ttk.Frame(w)
+        bar.pack(side="bottom", fill="x", padx=px(12), pady=px(8))
+        ttk.Button(bar, text=S["d_close"], command=w.destroy).pack(side="right")
+        ttk.Button(bar, text=S["cleaned_copy_all"], style="Soft.TButton",
+                   command=lambda: _copy("all")).pack(side="left")
+        ttk.Button(bar, text=S["cleaned_copy_sel"], style="Soft.TButton",
+                   command=lambda: _copy("sel")).pack(side="left", padx=(0, px(6)))
+        ttk.Label(bar, textvariable=hint, foreground=GREEN, font=FONT_S
+                  ).pack(side="left", padx=(px(10), 0))
+
+        # Treeview 不折行：选中哪行，完整内容就显示在列表下面这行
+        dlab = ttk.Label(w, textvariable=detail, foreground=INK, justify="left",
+                         anchor="w", font=FONT_S, wraplength=px(760))
+        dlab.pack(side="bottom", fill="x", padx=px(14), pady=(px(6), 0))
+        dlab.bind("<Configure>", _wrap_label)
+
+        box = ttk.Frame(w)
+        box.pack(fill="both", expand=True, padx=px(12))
+        tv = ttk.Treeview(box, columns=("line", "rule", "text"), show="headings",
+                          height=14, selectmode="browse")
+        for c, txt, colw, stretch in (
+                ("line", S["cleaned_col_line"], px(90), False),
+                ("rule", S["cleaned_col_rule"], px(150), False),
+                ("text", S["cleaned_col_text"], px(460), True)):
+            tv.heading(c, text=txt)
+            tv.column(c, width=colw, anchor="w", stretch=stretch)
+        vsb = ttk.Scrollbar(box, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y")
+        tv.pack(side="left", fill="both", expand=True)
+        for ln, rule, txt in rows:
+            tv.insert("", "end", values=("" if ln is None else ln, rule, txt))
+        self._cleaned_tv = tv          # 测试/调试要读列表内容
+        self._cleaned_win = w
+
+        def _picked():
+            got = []
+            for iid in tv.selection():
+                v = tv.item(iid, "values")
+                got.append((v[0], v[1], v[2] if len(v) > 2 else ""))
+            return got
+
+        def _on_sel(_e=None):
+            got = _picked()
+            detail.set(S["cleaned_detail"].format(got[0][2]) if got
+                       else S["cleaned_detail_none"])
+            hint.set("")
+
+        def _copy(scope):
+            got = _picked() if scope == "sel" else list(rows)
+            if not got:
+                hint.set(S["cleaned_copy_none"])
+                return
+            text = "\n".join("%s\t%s\t%s" % (ln, rule, txt)
+                             for ln, rule, txt in got)
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            hint.set(S["cleaned_copied"].format(len(got)))
+
+        tv.bind("<<TreeviewSelect>>", _on_sel)
+        tv.bind("<Double-1>", lambda _e: _copy("sel"))  # 双击即复制这一条
 
     def start_clean(self):
         """批量清洗：对勾选书籍按当前规则清洗，结果缓存到内存供后续分章/导出复用。"""

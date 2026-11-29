@@ -10,6 +10,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import tkinter as tk
+from tkinter import ttk
 
 import jzcore
 
@@ -120,6 +121,50 @@ def uick(label, got, want):
     if not ok:
         fails.append(label)
 
+
+print("\n== 页2b 已清洗内容 ==")
+app.nb.select(app.tab_clean)
+root.update()
+check("已清洗内容按钮", app.btn_cleaned, 60, 18)
+_ck = {"path": os.path.join(SAMPLE, "界面样本一.txt"), "name": "界面样本一.txt",
+       "title": "界面样本一", "author": "甲", "rel": "界面样本一.txt", "sel": True}
+_ck_title, _ck_rows, _ck_blank = app.cleaned_items(_ck)
+print("  《%s》已清洗内容 %d 条 · 删除空行 %d 行"
+      % (_ck_title, len(_ck_rows), _ck_blank))
+uick("标题取书名", _ck_title, "界面样本一")
+uick("每条都是三列（行号/规则/内容）", [len(r) for r in _ck_rows],
+     [3] * len(_ck_rows))
+uick("列出被删的推广行",
+     any("请收藏本站" in txt for _ln, _r, txt in _ck_rows), True)
+uick("每条带规则名",
+     any(rule in ("站点宣传行", "含网址的行") for _ln, rule, _t in _ck_rows), True)
+uick("空行/空格不列成条目", [r for r in _ck_rows if not r[2].strip()], [])
+# 弹窗实测：临时只让样本书处于选中态，免得书库里恢复出来的旧书路径不存在
+_saved_sel = [(b, b["sel"]) for b in app.books]
+for _b, _s in _saved_sel:
+    _b["sel"] = False
+app.books.insert(0, _ck)
+_before_tops = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+app.show_cleaned_items()
+root.update()
+_tops = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+uick("点按钮弹出窗口", len(_tops) - len(_before_tops), 1)
+_tv = getattr(app, "_cleaned_tv", None)
+uick("弹窗里是列表视图", isinstance(_tv, ttk.Treeview), True)
+uick("列表列数与明细一致", len(_tv["columns"]) if _tv else 0, 3)
+uick("列表表头三项",
+     [str(_tv.heading(c)["text"]) for c in _tv["columns"]] if _tv else [],
+     ["原文行号", "匹配规则", "文本内容"])
+uick("列表行数与明细一致", len(_tv.get_children()) if _tv else 0, len(_ck_rows))
+uick("第一行三段齐全",
+     [len(_tv.item(i, "values")) for i in (_tv.get_children()[:1] if _tv else [])],
+     [3] if _ck_rows else [])
+for _w in _tops:
+    if _w not in _before_tops:
+        _w.destroy()
+app.books.remove(_ck)
+for _b, _s in _saved_sel:
+    _b["sel"] = _s
 
 print("\n== 页3b 跳转异常位置 ==")
 jump = app.btn_chap_jump

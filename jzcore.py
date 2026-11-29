@@ -514,6 +514,13 @@ RULES = [
      "tip": "删除“上一页”“本章未完”等导航整行", "tip_en": "Remove nav-only lines such as \u201cprev page\u201d / \u201cto be continued\u201d"},
     {"id": "moji", "name": "乱码行", "name_en": "Corrupted lines",
      "tip": "删除含替换符或不可见控制符的整行", "tip_en": "Remove lines with replacement or invisible control characters"},
+    {"id": "dupchap", "name": "重复章节标题", "name_en": "Repeated chapter titles",
+     "tip": "连排的同一标题行只留第一行（空行与空格不算正文）；"
+            "标题里连写的重复章号也只留一处。标题按「章节節回卷篇集部/序章/番外」识别",
+     "tip_en": "Keeps only the first of a run of identical chapter headings (blank lines and spaces "
+               "do not count as content); a chapter number written twice inside a heading is "
+               "collapsed to one. Headings are recognised by keywords such as \u7ae0 \u8282 "
+               "\u7bc0 \u56de \u5377 \u7bc7 \u96c6 \u90e8, \u5e8f\u7ae0 and \u756a\u5916"},
     {"id": "punct", "name": "标点单独占一行（默认关）", "name_en": "Punctuation alone on a line",
      "tip": "整行只有一个收尾引号、句号或逗号的，接回上一行末尾。省略号/破折号独占一行（“……”“——”）是作家故意排的，不动。默认关闭，勾选才改",
      "tip_en": "A line holding only a closing quote or a comma / full stop is pulled back onto the previous line. Ellipsis-only lines such as \u201c\u2026\u201d are left alone \u2014 authors use them on purpose. Off by default"},
@@ -536,7 +543,7 @@ RULES = [
      "tip_en": "When a paragraph exists in both simplified and traditional, drop the traditional copy. Handles alternating lines and whole duplicated chapters; traditional-only books are untouched. Off by default"},
 ]
 
-DEFAULT_ON = ["url", "site", "nav", "moji", "blank2", "trim", "half"]
+DEFAULT_ON = ["url", "site", "nav", "moji", "dupchap", "blank2", "trim", "half"]
 
 
 T2S_PAIRS = (
@@ -1421,12 +1428,124 @@ def _keep_idx(lines, keep):
     return got or None
 
 
+# ---------------------------------------------------------------- 重复章节标题
+# 盗版站抓下来的 txt 有两类标题毛病，都只动标题行，正文一个字不碰：
+#   ① 同一个标题连刷好几遍，中间只隔着空行或空格；
+#   ② 标题里的章号写了两遍（「第2章 第2章 单灵根」）。
+# 「算不算标题」与智能分章同一套判据（见 split_chapters / CHAPTER_PATTERNS），
+# 这样清洗删掉的行与「试分章节」认出来的标题不会各说各话。
+# 注意：CHAPTER_PATTERNS / MAX_TITLE_LEN / chapter_number_spans 都定义在文件后面，
+# 这里是模块级函数，调用时才解析名字，不存在提前引用的问题。
+
+
+def is_chapter_title_line(s):
+    """这一行算不算章节标题（清洗用，只认内置规则库）。
+
+    判据与 split_chapters 的 _title_line 一致：行长 ≤ MAX_TITLE_LEN、不以「。」结尾，
+    且命中内置规则库 CHAPTER_PATTERNS；序号写法另由 chapter_number_spans 兜底
+    （「【第3章】…」「卷一 第3回」这类）。关键字覆盖「章节節回卷篇集部」以及
+    序章 / 楔子 / 尾声 / 番外 这类固定标题。
+    清洗环节拿不到本书的自定义章节正则（那是分章页的事），所以只按内置规则判。
+    """
+    t = (s or "").strip()
+    if not t or len(t) > MAX_TITLE_LEN or t.endswith("。"):
+        return False
+    if any(re.match(p, t) for p in CHAPTER_PATTERNS):
+        return True
+    return bool(chapter_number_spans(t))
+
+
+def _title_key(s):
+    """标题比较用的键：空白全去掉，「第2章　单灵根」与「第2章  单灵根」算同一行。"""
+    return re.sub(r"[\s\u3000]+", "", s or "")
+
+
+def _is_sep_gap(gap):
+    """两个章号之间的间隔只有空白/分隔符（中间没夹字）。
+
+    「第2章 第2章」的间隔是空格、「第2章、第2章」是顿号，都算；
+    「第2章 单灵根 第2章」中间夹了字，不算 —— 那是正文里又提了一次章号。
+    """
+    return all(ch in _SEP_CHARS for ch in gap)
+
+
+def dedupe_chap_numbers(s):
+    """标题里连写多遍的同一序号只留最前面一处，返回 (新标题, [删掉的序号…])。
+
+    「第2章 第2章 单灵根」→「第2章 单灵根」；三连及以上也只留一处。
+    只合并紧挨着（中间只有空白/分隔符）、数值与量词都相同的序号：
+    「第一部 第二卷 第三十一章」这种真多级标题各号不同，原样保留。
+    """
+    src = s or ""
+    toks = []                                   # [(起, 止, 值, 量词)]
+    for m in _CHAP_NO_RE.finditer(src[:40]):
+        if m.group("u1"):
+            v, u = cn_to_int(m.group("n1")), m.group("u1")
+        elif m.group("u2"):
+            v, u = cn_to_int(m.group("n2")), m.group("u2")
+        else:
+            v, u = cn_to_int(m.group("n3")), "章"
+        if v is not None:
+            toks.append((m.start(), m.end(), v, u))
+    if len(toks) < 2:
+        return src, []
+    drops = []
+    prev = toks[0]
+    for cur in toks[1:]:
+        if cur[2] == prev[2] and cur[3] == prev[3] and _is_sep_gap(src[prev[1]:cur[0]]):
+            drops.append((cur[0], cur[1]))
+            prev = cur                          # 三连以上：以刚删掉的这处为基准继续比
+            continue
+        prev = cur
+    if not drops:
+        return src, []
+    parts, pos, gone = [], 0, []
+    for st, en in drops:
+        z = en
+        while z < len(src) and src[z] in " \t\u3000":
+            z += 1                              # 连着后面的空白一起吞，免得留下两个空格
+        parts.append(src[pos:st])
+        gone.append(src[st:z].strip())
+        pos = z
+    parts.append(src[pos:])
+    return "".join(parts).rstrip(" \t\u3000"), [g for g in gone if g]
+
+
+def dedupe_chapter_titles(lines, protect=None, gone_out=None):
+    """删掉连排的重复标题行，保留第一行，返回 (保留的行, 删掉的下标集合)。
+
+    中间只有空行/空格不算正文，所以空行既不打断「标题连排」，也不参与比较；
+    遇到正文行（非标题）就把「上一个标题」忘掉，「第2章 / 正文 / 第2章」不会被删。
+    protect 是受保护行（用户手动创建的章节标题，内容原样匹配）：它们自己不被删，
+    也不会把前面同标题的那一行顶掉。gone_out 传入 set 时写入被删行下标，
+    「清洗内容汇总」与标红预览要靠它换算回原文行号。
+    """
+    shield = {x.strip() for x in (protect or ()) if (x or "").strip()}
+    kept, gone = [], set()
+    prev_key = None
+    for i, s in enumerate(lines):
+        t = (s or "").strip()
+        if not t:
+            kept.append(s)                      # 空行不算正文：不断开标题连排
+            continue
+        title = is_chapter_title_line(t)
+        if title and t not in shield and _title_key(t) == prev_key:
+            gone.add(i)
+            continue
+        kept.append(s)
+        prev_key = _title_key(t) if title else None
+    if gone_out is not None:
+        gone_out |= gone
+    return kept, gone
+
+
 def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=False,
                want_trace=False, protect_lines=None):
     """按启用的规则清洗文本，返回 (新文本, 删除行数)。
 
     stats 若传入 dict，会写入 trimmed（只裁了行尾广告、正文得以保留的行数）、
-    img（被当作插图保留的行数）、blank（删掉的空行数，含掐掉的首尾空行）。
+    img（被当作插图保留的行数）、blank（删掉的空行数，含掐掉的首尾空行）、
+    dupchap（删掉的重复标题行数）、dupnum（标题里收掉的重复序号处数）。
     custom 是自定义规则列表（见 compile_custom），在内置规则之后执行。
     img_cache 传入 dict 可复用「插图链接校验」的判定（见 verify_cache）：
     命中时不再联网 —— 「下载插图链接」同时开着时，导出流程就是这样把
@@ -1438,7 +1557,7 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
     [{"kind", "line", "text", "rule", "label"}]。line 是这条内容在**原文**里的
     行号（从 1 开始；开了「合并句中断行」时按合并后的行算），kind 见
     TRACE_KINDS，text 是被清理掉的那段文字，rule 是命中的内置规则 id
-    （url / site / nav / moji / jsdup / custom），label 只给自定义规则用
+    （url / site / nav / moji / jsdup / dupchap / custom），label 只给自定义规则用
     （规则名或正则）。纯空格与空行不留记录。它只服务于「清洗内容汇总」的
     误删排查，平时不生成。
     protect_lines 是「用户手动创建的章节标题行」的原文文本（已 strip）：这些
@@ -1491,8 +1610,9 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
     img_cache = {} if img_cache is None else img_cache   # 同一条链接只判一次
     img_kept = 0                    # 被当作插图保留的行数
     # out_src 与 out 一一对应：记每行来自原文的第几行（简繁去重要靠它回找行号）
+    raw_lines = text.splitlines()
     out, out_src = [], []
-    for i_raw, raw in enumerate(text.splitlines(), 1):
+    for i_raw, raw in enumerate(raw_lines, 1):
         if shield and raw.strip() in shield:
             # 用户手动创建的章节标题行：原样保留，任何规则都不碰它。
             # 那一章的起止全靠这一行定位（见 split_chapters_located 的 manual）。
@@ -1633,6 +1753,37 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
             s = "　　" + s
         out.append(s)
         out_src.append(i_raw)
+    # 重复章节标题：先收掉标题里连写的章号，再删掉连排的重复标题行。
+    # 放在简繁去重之前：先把自己造出来的重复清干净，后面的规则看到的行集合最纯；
+    # 又放在逐行规则之后：标题行此时已被 trim / indent 处理过，比较不受空白干扰。
+    dupchap_n = dupnum_n = 0
+    if "dupchap" in on and out:
+        for k, s in enumerate(out):
+            if not s or s.strip() in shield or not is_chapter_title_line(s):
+                continue
+            fixed, gone_nos = dedupe_chap_numbers(s)
+            if not gone_nos:
+                continue
+            dupnum_n += len(gone_nos)
+            if trace is not None:
+                for g in gone_nos:
+                    _note("dupnum", g, out_src[k], "dupchap")
+            out[k] = fixed
+        kept, gone = dedupe_chapter_titles(out, shield)
+        if gone:
+            dupchap_n = len(gone)
+            removed += dupchap_n
+            if want_del:
+                # 预览按原文行标红：out_src 是原文行号（1 基）
+                for k in gone:
+                    r = out_src[k] - 1
+                    if 0 <= r < len(raw_lines):
+                        del_lines.add(raw_lines[r])
+            if trace is not None:
+                for k in sorted(gone):
+                    _note("dupchap", out[k], out_src[k], "dupchap")
+            out = kept
+            out_src = [src for k, src in enumerate(out_src) if k not in gone]
     # 简繁重复行：放在缩进之后、掐首尾空行之前，与 Web 版顺序一致
     jsdup_n = 0
     js_gone = set()          # 简繁去重删掉的行在 out 里的下标
@@ -1673,6 +1824,8 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
     if stats is not None:
         stats["removed"] = removed
         stats["trimmed"] = trimmed
+        stats["dupchap"] = dupchap_n
+        stats["dupnum"] = dupnum_n
         stats["jsdup"] = jsdup_n
         stats["merged"] = merged
         stats["glued"] = glued
@@ -1696,13 +1849,15 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
 SUMMARY_NAME = "清洗内容汇总.txt"
 
 # 清理明细的类型（clean_text 的 stats["trace"][i]["kind"]）
-TRACE_KINDS = ("drop", "cut", "tag", "custom", "jsdup")
+TRACE_KINDS = ("drop", "cut", "tag", "custom", "jsdup", "dupchap", "dupnum")
 
 _TRACE_LABEL = {
     "zh": {"drop": "整行删除", "cut": "行尾裁剪", "tag": "HTML 标签",
-           "custom": "自定义规则", "jsdup": "简繁重复"},
+           "custom": "自定义规则", "jsdup": "简繁重复",
+           "dupchap": "重复标题", "dupnum": "重复序号"},
     "en": {"drop": "line removed", "cut": "tail trimmed", "tag": "HTML tag",
-           "custom": "custom rule", "jsdup": "script duplicate"},
+           "custom": "custom rule", "jsdup": "script duplicate",
+           "dupchap": "repeated title", "dupnum": "repeated number"},
 }
 
 _SUM_LABEL = {
@@ -1800,6 +1955,18 @@ def _reason_text(e, name_of, kinds, L):
     if rid and name_of.get(rid):
         return name_of[rid]
     return kinds.get(e.get("kind"), "") or L["unknown"]
+
+
+def trace_reason(e, lang="zh"):
+    """一条清理明细在汇总里显示的「清理原因」。
+
+    界面上的「已清洗内容」列表与导出的 清洗内容汇总.txt 共用这一个出口，
+    自定义规则照旧显示规则名/正则，内置规则显示规则名，两边不会各叫各的。
+    """
+    L = _SUM_LABEL.get(lang) or _SUM_LABEL["zh"]
+    kinds = _TRACE_LABEL.get(lang) or _TRACE_LABEL["zh"]
+    by_id = {r["id"]: (r["name_en"] if lang == "en" else r["name"]) for r in RULES}
+    return _reason_text(e, by_id, kinds, L)
 
 
 def _sum_stats(entries, name_of, kinds, L, blank=0):
