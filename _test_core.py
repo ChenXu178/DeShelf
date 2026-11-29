@@ -572,6 +572,49 @@ check("明细里有重复标题与重复序号",
       sorted({e["kind"] for e in st.get("trace", [])} & {"dupchap", "dupnum"}),
       ["dupchap", "dupnum"])
 
+print("\n== 14. 主题渲染的落盘校验（不需要浏览器）==")
+
+
+class _FakeRenderer:
+    """假的渲染器：按需写文件 / 写空文件 / 直接抛异常。"""
+
+    def __init__(self, path, mode="ok"):
+        self.path, self.mode = path, mode
+
+    def screenshot(self, html_str=None, save_as=None, size=None):
+        if self.mode == "boom":
+            raise OSError("browser crashed")
+        if self.mode == "ok":
+            with open(self.path, "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+        elif self.mode == "empty":
+            open(self.path, "wb").close()
+        return [self.path]          # html2image 无论成没成都会返回这个路径
+
+
+_render_dir = os.path.join(ROOT, "render")
+os.makedirs(_render_dir, exist_ok=True)
+_ok_path = os.path.join(_render_dir, "ok.png")
+check("渲染成功返回路径",
+      jzcore.render_png(_FakeRenderer(_ok_path), "<html/>", _ok_path, (10, 10)),
+      _ok_path)
+check("渲染结果确实落了盘", os.path.getsize(_ok_path) > 0, True)
+
+
+def _render_err(mode, name):
+    path = os.path.join(_render_dir, name)
+    try:
+        jzcore.render_png(_FakeRenderer(path, mode), "<html/>", path, (10, 10))
+        return ""
+    except jzcore.RenderFailed as e:
+        return str(e)
+
+
+check("没出图要报错（不能把空路径当成功）", "没有输出截图" in _render_err("none", "a.png"), True)
+check("0 字节也要报错", "没有输出截图" in _render_err("empty", "b.png"), True)
+check("浏览器启动失败要报错", "启动失败" in _render_err("boom", "c.png"), True)
+check("渲染 profile 目录独立且已创建", os.path.isdir(jzcore._render_profile()), True)
+
 print()
 print("失败项：%d" % len(fails))
 for f in fails:

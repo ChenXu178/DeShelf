@@ -2057,16 +2057,14 @@ class ThemePicker:
                 else:
                     if hti is None:
                         hti = jzcore.make_renderer(os.path.dirname(cached))
-                    shot = hti.screenshot
-
-                    def _render():
-                        return shot(html_str=html,
-                                    save_as=os.path.basename(cached),
-                                    size=size)[0]
-
-                    path = await jzasync.run_sync(_render)
-            except jzcore.NoBrowser:
-                nobrowser = True  # 交给界面弹窗提示，不抛异常
+                    # render_png 会确认截图真的落盘：浏览器没出图时抛
+                    # RenderFailed（带原因），而不是把一个不存在的路径贴上去
+                    path = await jzasync.run_sync(
+                        jzcore.render_png, hti, html, cached, size)
+            except jzcore.NoBrowser as e:
+                nobrowser, err = True, str(e)   # 原因一并带上，弹窗里能看出来
+            except jzcore.RenderFailed as e:
+                err = str(e)      # 有浏览器但没出图：原因写进预览区提示
             except Exception as e:
                 err = str(e)
             self._done.put((tid, seq, path, err, nobrowser))
@@ -2079,7 +2077,7 @@ class ThemePicker:
             while True:
                 tid, seq, path, err, nobrowser = self._done.get_nowait()
                 if nobrowser:
-                    self._warn_no_browser()
+                    self._warn_no_browser(err)
                 # seq 也要对上：改视口时旧视口的图可能晚到，别把新的顶掉
                 if tid == self.cur and seq == self._seq:
                     self._set_preview(path, err, nobrowser)
@@ -2090,23 +2088,40 @@ class ThemePicker:
         except tk.TclError:
             pass
 
-    def _warn_no_browser(self):
-        """只在第一次弹窗：没装浏览器时别每次点主题都弹一遍。"""
+    def _warn_no_browser(self, detail=""):
+        """只在第一次弹窗：没装浏览器时别每次点主题都弹一遍。
+
+        detail 是具体原因（找不到哪个可执行文件 / html2image 没打进包），
+        附在提示正文后面 —— 打包版出问题时，这一行就是唯一的线索。
+        """
         if self._warned:
             return
         self._warned = True
+        body = self.S["theme_no_browser"]
+        if detail:
+            body = body + "\n\n" + detail
         try:
-            messagebox.showwarning(self.S["theme_no_browser_title"],
-                                   self.S["theme_no_browser"],
+            messagebox.showwarning(self.S["theme_no_browser_title"], body,
                                    parent=self._win)
         except tk.TclError:
             pass
 
     def _set_preview(self, path, err, nobrowser=False):
         if not path:
-            self.pv_hint.configure(
-                text=(self.S["theme_need_browser"] if nobrowser
-                      else self.S["theme_fail"].format(err or "")))
+            msg = (self.S["theme_need_browser"] if nobrowser
+                   else self.S["theme_fail"].format(err or ""))
+            fallback = self._fallback_preview()
+            if fallback:
+                # 渲不出来也别让人对着空白：先贴预生成的同名预览图，
+                # 失败原因压在底部一行，看得出「这不是按当前 CSS 渲的」
+                self._pv_path = fallback
+                self._pv_shown = None
+                self._show_preview()
+                self.pv_hint.configure(text=msg)
+                self.pv_hint.place(relx=.5, rely=1.0, anchor="s", y=-px(6))
+                return
+            self.pv_hint.configure(text=msg)
+            self.pv_hint.place(relx=.5, rely=.5, anchor="center")
             return
         self._pv_path = path
         t = self._by_id.get(self.cur)
@@ -2119,6 +2134,17 @@ class ThemePicker:
             self._layout_grid(False, True)
         self._pv_shown = None
         self._show_preview()
+
+    def _fallback_preview(self):
+        """渲染失败时能顶上用的预生成预览图（styles/<主题名>.png），没有就 None。
+
+        自定义 CSS 没有预生成图，此时返回 None，界面只显示文字提示。
+        """
+        t = self._by_id.get(self.cur) or {}
+        path = t.get("preview")
+        if path and os.path.isfile(path):
+            return path
+        return None
 
     def _show_preview(self, fast=False):
         """把渲染结果按左栏当前尺寸缩放后贴上去（尺寸没变就不重算）。"""

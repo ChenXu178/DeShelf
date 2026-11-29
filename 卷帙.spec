@@ -4,7 +4,15 @@
 封面渲染要 PIL，而 PIL 会把 numpy（连带 19 MB 的 OpenBLAS）和 AVIF 编解码器
 （7.5 MB）一起拖进来 —— 这两个都用不到，排除后 EXE 从 30 MB 回到 17 MB 左右。
 """
+import shutil
+
 from PyInstaller.building.datastruct import TOC
+
+# 没有 UPX 时 PyInstaller 只打一行警告就继续，产物会大 30% 左右：这种「整体变大」
+# 最容易被误记到最近一次功能改动（比如引入 asyncio）头上，这里显式提醒一次。
+if not shutil.which('upx'):
+    print('[卷帙] 注意：PATH 里没有 upx.exe，本次构建不做 UPX 压缩，'
+          'EXE 会比带 UPX 的构建大 30% 左右。')
 
 # 名字里命中这些就丢掉（只用 JPEG/PNG，不做科学计算）。
 # 这里只管二进制和数据文件；纯 Python 模块（PIL.ImageQt 之类）必须写进
@@ -55,7 +63,24 @@ a = Analysis(
               'PIL.ImageQt', 'PIL.ImageShow',
               'setuptools', 'pkg_resources', '_distutils_hack', 'distutils',
               'packaging', 'pydoc', 'pydoc_data', '_pyrepl', 'site',
-              '_sitebuiltins'],
+              '_sitebuiltins',
+              # ---- asyncio 改造带进来的、本程序用不到的部分 ----
+              # 实测见 tools/size_audit.py（按 PYZ-00.toc 反推，数字是未压缩字节）：
+              #   asyncio.unix_events 63.5 KB：asyncio/__init__ 里按 sys.platform 分支
+              #     import，Windows 上永远不加载；
+              #   concurrent.futures.process + multiprocessing 407 KB：3.13 的
+              #     concurrent/futures/__init__.py 把 ProcessPoolExecutor 改成模块级
+              #     __getattr__ 懒导入，只有真去拿 ProcessPoolExecutor 才加载——本程序
+              #     全程只用 ThreadPoolExecutor（asyncio 的默认执行器也是它）；
+              #   xml / xmlrpc 147 KB：唯一入口是 multiprocessing.connection 的 RPC
+              #     分支，上面那条排掉后没人引用了；连带 pyexpat.pyd / _elementtree.pyd
+              #     也不再收集。
+              # 注意别排 concurrent.futures.thread / _base：那是真在用的；
+              # 也别排 asyncio.subprocess / streams / sslproto —— asyncio/__init__
+              # 无条件 from ... import *，排了 import asyncio 直接炸。
+              'asyncio.unix_events',
+              'concurrent.futures.process', 'multiprocessing',
+              'xml', 'xmlrpc'],
     noarchive=False,
     optimize=2,
 )

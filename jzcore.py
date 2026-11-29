@@ -7,11 +7,13 @@
 """
 
 import asyncio
+import atexit
 import hashlib
 import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -4085,21 +4087,48 @@ class NoBrowser(Exception):
     """本机找不到可用的浏览器，没法把 HTML 渲成图。"""
 
 
+class RenderFailed(Exception):
+    """浏览器找到了，但它没吐出截图（被策略拦、profile 被接管、目录不可写…）。"""
+
+
+_RENDER_PROFILE = None
+
+
+def _render_profile():
+    """给无头浏览器一个**独立**的 profile 目录。
+
+    Chrome/Edge 本来就在跑的时候，同一个 profile 会被单实例机制接管：新起的
+    `--headless --screenshot` 进程把活儿甩给已有实例就退出，截图文件压根不生成，
+    html2image 却照样返回一个路径 —— 表现就是「无法渲染」。
+    给每次进程一个临时 profile，才能保证真的起了一个无头实例。
+    """
+    global _RENDER_PROFILE
+    if _RENDER_PROFILE is None or not os.path.isdir(_RENDER_PROFILE):
+        _RENDER_PROFILE = tempfile.mkdtemp(prefix="deshelf-render-")
+        atexit.register(shutil.rmtree, _RENDER_PROFILE, True)   # 退出时清掉
+    return _RENDER_PROFILE
+
+
 def make_renderer(outdir):
     """建一个 html2image 实例：Chrome / Edge / Chromium 依次尝试。
 
     每次 screenshot 都会新起一次无头浏览器（一张约 2~3 秒），所以能省的启动
     步骤都省掉；outdir 是截图落地目录，save_as 只给文件名即可。
-    三个都找不到时抛 NoBrowser，由调用方决定怎么提示。
+    三个都找不到时抛 NoBrowser；html2image 本身没打进包时也归到这一类
+    （打包漏模块同样是「没法渲染」，提示语里会写清楚）。
     """
-    from html2image import Html2Image
+    try:
+        from html2image import Html2Image
+    except Exception as e:                      # 模块没打包进来 / 依赖缺失
+        raise NoBrowser("html2image 不可用：%s" % e)
     flags = ["--no-sandbox", "--disable-gpu", "--hide-scrollbars",
              "--force-device-scale-factor=1",       # 一个截图像素对应一个 CSS 像素
              "--default-background-color=FFFFFFFF",
              "--no-first-run", "--no-default-browser-check",
              "--disable-extensions", "--disable-sync",
              "--disable-background-networking", "--disable-component-update",
-             "--disable-features=Translate,BackForwardCache"]
+             "--disable-features=Translate,BackForwardCache",
+             "--user-data-dir=" + _render_profile()]
     err = None
     for browser in ("chrome", "edge", "chromium"):
         try:
@@ -4108,6 +4137,27 @@ def make_renderer(outdir):
         except Exception as e:                  # 没装这个浏览器 -> 换下一个
             err = e
     raise NoBrowser(str(err) or "no browser found")
+
+
+def render_png(hti, html, out_path, size):
+    """渲一张图，并确认它**真的落盘**，返回图片路径。
+
+    html2image 的 screenshot 只返回「计划写的路径」，浏览器没出图（headless
+    被策略拦住、被已运行的实例接管、输出目录不可写、启动就崩）也照样返回，
+    调用方拿着这个不存在的路径去贴图，就会炸成一个跟原因毫无关系的错。
+    这里提前验一下，失败时抛 RenderFailed 并写清路径，便于用户/日志排查。
+    """
+    out_path = os.path.abspath(out_path)
+    name = os.path.basename(out_path)
+    try:
+        got = hti.screenshot(html_str=html, save_as=name,
+                             size=(int(size[0]), int(size[1])))
+    except Exception as e:
+        raise RenderFailed("浏览器启动失败：%s" % e)
+    path = (got or [out_path])[0]
+    if not os.path.isfile(path) or os.path.getsize(path) <= 0:
+        raise RenderFailed("浏览器没有输出截图：%s" % path)
+    return path
 
 
 def render_theme_thumb(theme, size=None, renderer=None):
@@ -4120,9 +4170,7 @@ def render_theme_thumb(theme, size=None, renderer=None):
     css_path = theme["path"]
     out = theme_thumb_path(css_path)
     r = renderer or make_renderer(os.path.dirname(css_path))
-    r.screenshot(html_str=theme_preview_html(theme["css"], w),
-                 save_as=os.path.basename(out), size=(int(w), int(h)))
-    return out
+    return render_png(r, theme_preview_html(theme["css"], w), out, (w, h))
 
 
 # ---------------------------------------------------------------- EPUB 封面
