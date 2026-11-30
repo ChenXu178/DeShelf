@@ -4053,8 +4053,16 @@ DEFAULT_THEME = "01-minimal.css"
 CUSTOM_PREFIX = "custom:"
 # 主题预览图（tools/gen_theme_previews.py 的默认尺寸）：给得大一点是为了
 # 高分屏下也清楚；界面按固定框等比缩小显示，不会因为图大而撑变形。
-THEME_PREVIEW_SIZE = (540, 880)
+THEME_PREVIEW_SIZE = (824 , 1648)
 THEME_THUMB_SUFFIX = ".png"        # 预览图与 CSS 同名：01-minimal.css -> 01-minimal.png
+# CSS 规定 1px = 1/96 英寸：浏览器排版恒用这个基准，**不随下面那个默认值变**。
+CSS_DPI = 96
+# 预览的默认 PPI，也就是界面 PPI 输入框的初始值。
+# 设备像素比 = ppi / CSS_DPI，所以 96 就是「一截图像素 = 一 CSS 像素」；
+# PPI 越高，同样一块屏里装得下的 CSS 像素越少 —— 正文相对变大，和真机一致。
+# 这里只是「默认值」：换算的分子分母仍以 CSS_DPI 为准。
+THEME_PREVIEW_PPI = 160
+THEME_PPI_MIN, THEME_PPI_MAX = 48, 1200
 # 头部字段写成 `@theme-name:`，说明行则是 `@description:`，两种都认
 _THEME_META_RE = re.compile(r"@(?:theme-)?([A-Za-z]+)\s*:\s*([^\r\n*]+)")
 
@@ -4260,10 +4268,43 @@ _PREVIEW_BODY_LONG = """  <p>黄昏时山道上起了雾，挑担的人把担子
   <p>后来他常想起那一晚：山道、溪桥、半碗剩茶，还有雨里那盏始终没有熄的灯。</p>""" % _PREVIEW_IMG
 
 
+def clamp_ppi(ppi):
+    """把 PPI 夹到可用区间；非法值（0 / 文字）退回默认值 THEME_PREVIEW_PPI。
+
+    界面输入与默认常量都走这里，两条路才会得到同一个数。
+    """
+    try:
+        val = float(ppi)
+    except (TypeError, ValueError):
+        return float(THEME_PREVIEW_PPI)
+    if val <= 0 or val != val:  # <=0 或 NaN
+        return float(THEME_PREVIEW_PPI)
+    return max(float(THEME_PPI_MIN), min(float(THEME_PPI_MAX), val))
+
+
+def theme_viewport(size, ppi=None):
+    """目标像素尺寸 + PPI → (CSS 视口宽高, 设备像素比)。
+
+    截图按「CSS 视口（DIP）× 设备像素比」出图，所以视口 = 像素尺寸 / dpr，
+    dpr = ppi / CSS_DPI（CSS 的 px/inch 基准固定是 96）。ppi = 96 时两者相等，
+    与旧行为一致；ppi 省略时取默认值 THEME_PREVIEW_PPI。
+
+    注意分母是 CSS_DPI 而不是 THEME_PREVIEW_PPI：后者只是默认值，
+    改它不能改变换算关系，否则「改常量」与「在界面上输入同一个数」会出两张图。
+    """
+    if ppi is None:
+        ppi = THEME_PREVIEW_PPI
+    dpr = clamp_ppi(ppi) / float(CSS_DPI)
+    w, h = int(size[0]), int(size[1])
+    vw, vh = int(round(w / dpr)), int(round(h / dpr))
+    return (max(1, vw), max(1, vh)), dpr
+
+
 def theme_preview_html(css, width, full=False):
     """把一套 CSS 套进与 write_epub 相同的页面结构，供截图预览。
 
     full=True 用长正文（左侧大图），否则用短正文（列表缩略图）。
+    width 是 CSS 视口宽度（DIP，由 theme_viewport 按 PPI 折算），不是截图像素宽。
     末尾补一条预览专用规则：无头浏览器的排版视口是默认宽度（不是截图宽度），
     不把 html 宽度定死，正文就会按更宽的行长排版、右边被截掉。
     """
@@ -4323,7 +4364,8 @@ def make_renderer(outdir):
     except Exception as e:                      # 模块没打包进来 / 依赖缺失
         raise NoBrowser("html2image 不可用：%s" % e)
     flags = ["--no-sandbox", "--disable-gpu", "--hide-scrollbars",
-             "--force-device-scale-factor=1",       # 一个截图像素对应一个 CSS 像素
+             # 基准值：render_png 每张图按 PPI 改写这一条（96 PPI = 1:1）
+             "--force-device-scale-factor=1",
              "--default-background-color=FFFFFFFF",
              "--no-first-run", "--no-default-browser-check",
              "--disable-extensions", "--disable-sync",
@@ -4340,8 +4382,30 @@ def make_renderer(outdir):
     raise NoBrowser(str(err) or "no browser found")
 
 
-def render_png(hti, html, out_path, size):
+def _set_scale_factor(hti, dpr):
+    """让截图按 dpr 出图：就地改写实例上的 --force-device-scale-factor。
+
+    html2image 把 flags 挂在浏览器对象上（构造一次、反复截图），而那些 flags
+    每张图都要用，所以这里只替换这一条，不为了换个 PPI 就重新探测一遍浏览器。
+    拿不到 flags（测试里的假渲染器）就安静跳过。
+    """
+    flag = "--force-device-scale-factor=%s" % round(float(dpr), 4)
+    flags = getattr(getattr(hti, "browser", None), "flags", None)
+    if not isinstance(flags, list):
+        return
+    for i, f in enumerate(flags):
+        if str(f).startswith("--force-device-scale-factor"):
+            flags[i] = flag
+            return
+    flags.append(flag)
+
+
+def render_png(hti, html, out_path, size, ppi=None):
     """渲一张图，并确认它**真的落盘**，返回图片路径。
+
+    size 是想要的截图像素尺寸，ppi 决定渲染密度（省略时取 THEME_PREVIEW_PPI）：
+    浏览器按 theme_viewport() 折出来的 CSS 视口排版、再按 dpr 出图，所以同一块
+    「屏幕」在 PPI 更高时正文相对更大，与真机一致（ppi=96 时与旧行为完全相同）。
 
     html2image 的 screenshot 只返回「计划写的路径」，浏览器没出图（headless
     被策略拦住、被已运行的实例接管、输出目录不可写、启动就崩）也照样返回，
@@ -4350,9 +4414,10 @@ def render_png(hti, html, out_path, size):
     """
     out_path = os.path.abspath(out_path)
     name = os.path.basename(out_path)
+    dip, dpr = theme_viewport(size, ppi)
+    _set_scale_factor(hti, dpr)
     try:
-        got = hti.screenshot(html_str=html, save_as=name,
-                             size=(int(size[0]), int(size[1])))
+        got = hti.screenshot(html_str=html, save_as=name, size=dip)
     except Exception as e:
         raise RenderFailed("浏览器启动失败：%s" % e)
     path = (got or [out_path])[0]
@@ -4361,17 +4426,20 @@ def render_png(hti, html, out_path, size):
     return path
 
 
-def render_theme_thumb(theme, size=None, renderer=None):
+def render_theme_thumb(theme, size=None, renderer=None, ppi=None):
     """把一套主题渲成同名预览图，返回图片路径。
 
     theme 是 list_themes() 的一项；size 默认 THEME_PREVIEW_SIZE；
-    renderer 传上一次的实例可省掉重新探测浏览器的开销。
+    renderer 传上一次的实例可省掉重新探测浏览器的开销；
+    ppi 与界面上的预览 PPI 同义，省略时取默认值 THEME_PREVIEW_PPI。
     """
     w, h = size or THEME_PREVIEW_SIZE
+    dip, _dpr = theme_viewport((w, h), ppi)
     css_path = theme["path"]
     out = theme_thumb_path(css_path)
     r = renderer or make_renderer(os.path.dirname(css_path))
-    return render_png(r, theme_preview_html(theme["css"], w), out, (w, h))
+    return render_png(r, theme_preview_html(theme["css"], dip[0]), out,
+                      (w, h), ppi)
 
 
 # ---------------------------------------------------------------- EPUB 封面

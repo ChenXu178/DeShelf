@@ -44,6 +44,10 @@ AUTHOR = "© 永远的兰兰 · Lanlan Eternal"
 BG = "#F5F6F8"
 CARD = "#FFFFFF"
 LINE = "#D3D8DE"  # 细线：太白的分组框在白底上看不出来
+# 主题预览框外的一圈衬边：白色 / 近白主题挨着近白界面时分不出边界，
+# 靠这一圈浅灰 + 深一点的描边把「版面」的轮廓划出来
+MAT_BG = "#E4E8ED"
+MAT_LINE = "#AEB7C2"
 INK = "#232629"
 MUTED = "#5F6670"
 BLUE = "#2F6FB0"
@@ -591,6 +595,7 @@ TEXTS = {
         "theme_img_bad": "预览图打不开",
         "theme_stale": "预览图待更新",
         "theme_vp_w": "宽", "theme_vp_h": "高", "theme_vp_apply": "应用",
+        "theme_vp_ppi": "PPI",
         "theme_import": "导入自定义CSS", "theme_custom": "自定义CSS",
         "theme_custom_pick": "选择自定义 CSS 文件",
         "theme_custom_bad": "这个 CSS 读不出来：{0}",
@@ -949,6 +954,7 @@ TEXTS = {
         "theme_img_bad": "Preview image unreadable",
         "theme_stale": "preview out of date",
         "theme_vp_w": "W", "theme_vp_h": "H", "theme_vp_apply": "Apply",
+        "theme_vp_ppi": "PPI",
         "theme_import": "Import custom CSS", "theme_custom": "Custom CSS",
         "theme_custom_pick": "Choose a custom CSS file",
         "theme_custom_bad": "This CSS can't be read: {0}",
@@ -1325,6 +1331,15 @@ def _to_int(s):
         return 0
 
 
+def _vp_size(w, h):
+    """预览分辨率的合法区间（200~3000）。
+
+    默认常量与界面输入必须走同一套夹取：否则改 jzcore.THEME_PREVIEW_SIZE
+    与在界面上输入同一个数会渲出两张不同的图。
+    """
+    return (max(200, min(3000, _to_int(w))), max(200, min(3000, _to_int(h))))
+
+
 def theme_label(t, lang):
     """@theme-name 是「中文 English」两段，按界面语言取对应的一半。"""
     if not t:
@@ -1400,9 +1415,14 @@ def _cache_dir():
     return d
 
 
-def _cache_path(html, size):
-    """缓存名 = 预览页 HTML + 尺寸的摘要：模板或 CSS 一变，旧图自动失效。"""
-    key = "%dx%d|%s" % (size[0], size[1], html)
+def _cache_path(html, size, ppi=None):
+    """缓存名 = 预览页 HTML + 尺寸 + PPI 的摘要：任何一项变了，旧图自动失效。
+
+    PPI 也要进键：同一份 HTML（视口宽一样）在两种 PPI 下出图的像素密度不同。
+    """
+    if ppi is None:
+        ppi = jzcore.THEME_PREVIEW_PPI
+    key = "%dx%d@%s|%s" % (size[0], size[1], ppi, html)
     name = hashlib.md5(key.encode("utf-8")).hexdigest()
     return os.path.join(_cache_dir(), name + ".png")
 
@@ -1561,6 +1581,10 @@ class ThemePicker:
         self._pv_src = None  # 大图的解码缓存（拖动时反复缩放用）
         self._pv_src_path = ""
         self._pv_size = (px(THEME_PREVIEW_W), px(THEME_PREVIEW_H))
+        self._pv_pad = px(6)  # 预览框外那圈衬边的厚度
+        self._pv_chrome = 2 * (self._pv_pad + 1)  # 衬边 + 描边一共占掉的宽高
+        # 渲染 PPI（与分辨率输入框同排）：和界面输入一样先过一遍夹取
+        self._ppi = jzcore.clamp_ppi(jzcore.THEME_PREVIEW_PPI)
         self._grid_key = None
         self._img_key = None  # 缩略图当前是按哪个尺寸 + 画质贴的
         self._layout_job = None
@@ -1618,21 +1642,30 @@ class ThemePicker:
         left.pack(side="left", fill="y", padx=(px(12), px(8)), pady=px(8))
         left.pack_propagate(False)
         left.configure(width=px(THEME_PREVIEW_W + 20))
-        box = self._pv_box = tk.Frame(left, width=px(THEME_PREVIEW_W),
+        # 预览框外面套一圈浅灰衬边：白底主题落在近白界面上时，只靠这条边
+        # 就能看出预览区域到哪儿为止（衬边的宽高在 _layout_left 里扣掉）
+        mat = self._pv_mat = tk.Frame(left, bg=MAT_BG, bd=0,
+                                      highlightthickness=px(1),
+                                      highlightbackground=MAT_LINE)
+        mat.pack()
+        box = self._pv_box = tk.Frame(mat, width=px(THEME_PREVIEW_W),
                                       height=px(THEME_PREVIEW_H),
                                       bg="#FFFFFF", highlightthickness=1,
                                       highlightbackground=LINE, bd=0)
         box.pack_propagate(False)
-        box.pack()
+        box.pack(padx=self._pv_pad, pady=self._pv_pad)
         self.pv_hint = tk.Label(box, text=S["theme_rendering"], bg="#FFFFFF",
                                 fg=MUTED, font=FONT_S, justify="center")
         self.pv_hint.place(relx=.5, rely=.5, anchor="center")
         self.pv_img = tk.Label(box, bd=0, bg="#FFFFFF")
 
-        # 预览视口：改宽高就换一种设备的排版结果（手机 / Kindle / 桌面…）
+        # 预览视口：改宽高就换一种设备的排版结果（手机 / Kindle / 桌面…）；
+        # 旁边的 PPI 决定渲染密度 —— 分辨率相同而 PPI 更高，正文相对更大
         self.vp_w_var = tk.StringVar()
         self.vp_h_var = tk.StringVar()
-        self._vp = tuple(jzcore.THEME_PREVIEW_SIZE)
+        self.vp_ppi_var = tk.StringVar()
+        # 默认值也过同一套夹取（见 _vp_size）：改常量与在界面上输入数字等效
+        self._vp = _vp_size(*jzcore.THEME_PREVIEW_SIZE)
         self._vp_text()
         row = self._vp_row = ttk.Frame(left)
         row.pack(pady=(px(10), 0))  # 默认居中，跟上面的预览图对齐
@@ -1648,9 +1681,15 @@ class ThemePicker:
         eh.pack(side="left", padx=(px(2), px(2)))
         ttk.Label(row, text="px", foreground=MUTED,
                   font=FONT_S).pack(side="left")
+        # PPI 紧挨着分辨率：同样的宽高，PPI 越高正文相对越大
+        ttk.Label(row, text=S["theme_vp_ppi"], foreground=MUTED,
+                  font=FONT_S).pack(side="left", padx=(px(8), 0))
+        ep = ttk.Entry(row, textvariable=self.vp_ppi_var, width=5,
+                       justify="center")
+        ep.pack(side="left", padx=(px(4), 0))
         ttk.Button(row, text=S["theme_vp_apply"], style="Soft.TButton",
                    command=self._apply_viewport).pack(side="left", padx=(px(6), 0))
-        for e in (ew, eh):
+        for e in (ew, eh, ep):
             e.bind("<Return>", lambda _e: self._apply_viewport())
 
         # ---- 分隔条：可左右拖动，实时调整左右两栏的宽度比例 ----
@@ -1902,16 +1941,18 @@ class ThemePicker:
         if lh < px(160):  # 还没完成布局，先按窗口估
             lh = max(px(300), win.winfo_height() - px(120))
         row_h = self._vp_row.winfo_reqheight()
-        avail_h = max(px(150), lh - row_h - px(16))  # 视口输入框 + 间距
+        # 视口输入框 + 间距 + 预览框衬边，剩下的高度才给大图
+        avail_h = max(px(150), lh - row_h - px(16) - self._pv_chrome)
         vw, vh = self._vp
         ratio = float(vh) / float(vw)
         pv_h = avail_h
         pv_w = int(pv_h / ratio)
-        max_w = max(px(100), lw - px(8))
+        max_w = max(px(100), lw - px(8) - self._pv_chrome)
         if pv_w > max_w:  # 高度够了但宽度到顶，改由宽度定
             pv_w = max_w
             pv_h = int(pv_w * ratio)
-        lw = max(lw, pv_w + px(10), self._vp_row.winfo_reqwidth())
+        lw = max(lw, pv_w + self._pv_chrome + px(10),
+                 self._vp_row.winfo_reqwidth())
         self._left.configure(width=lw)
         if (pv_w, pv_h) != self._pv_size:
             self._pv_size = (pv_w, pv_h)
@@ -1981,23 +2022,30 @@ class ThemePicker:
 
     # -------------------------------------------------------- 视口尺寸
     def _vp_text(self):
-        """把当前视口写回输入框（也用于输错后回滚）。"""
+        """把当前视口（宽高 + PPI）写回输入框（也用于输错后回滚）。"""
         self.vp_w_var.set(str(self._vp[0]))
         self.vp_h_var.set(str(self._vp[1]))
+        self.vp_ppi_var.set(str(int(round(self._ppi))))
 
     def _apply_viewport(self):
-        """按输入框的宽高重新排版预览：换设备（手机 / Kindle / 桌面）就看一眼。"""
+        """按输入框的宽高 / PPI 重渲预览：换设备（手机 / Kindle / 桌面）就看一眼。
+
+        宽高是截图像素尺寸；PPI 只改变渲染密度（同样的宽高下 PPI 越高，
+        排版用的 CSS 视口越窄、正文相对越大），两者都变了才重渲一次。
+        """
         w = _to_int(self.vp_w_var.get())
         h = _to_int(self.vp_h_var.get())
-        if not w or not h:
+        ppi = _to_int(self.vp_ppi_var.get())
+        if not w or not h or not ppi:
             self._vp_text()  # 输错了就恢复成上一次的值
             return
-        w = max(200, min(3000, w))
-        h = max(200, min(3000, h))
-        if (w, h) == self._vp:
+        w, h = _vp_size(w, h)
+        ppi = jzcore.clamp_ppi(ppi)
+        if (w, h) == self._vp and ppi == self._ppi:
             self._vp_text()
             return
         self._vp = (w, h)
+        self._ppi = ppi
         self._vp_text()
         self._schedule_layout()  # 比例变了，左栏也要重排
         self._select(self.cur)  # 按新视口重渲一张（有缓存就秒出）
@@ -2057,8 +2105,8 @@ class ThemePicker:
         self._pv_shown = None
         self.pv_hint.configure(text=self.S["theme_rendering"])
         self.pv_hint.place(relx=.5, rely=.5, anchor="center")
-        # 按当前视口现渲一张，显示时再缩放到左栏大小
-        self._jobs.put((tid, t["css"], tuple(self._vp), self._seq))
+        # 按当前视口 + PPI 现渲一张，显示时再缩放到左栏大小
+        self._jobs.put((tid, t["css"], tuple(self._vp), self._ppi, self._seq))
 
     async def _worker(self):
         """后台渲染协程：渲左侧大图；同一套 CSS 渲过就命中缓存，不启浏览器。
@@ -2071,13 +2119,16 @@ class ThemePicker:
             item = await self._jobs.get()
             if item is None:  # 窗口已关
                 break
-            tid, css, size, seq = item
+            tid, css, size, ppi, seq = item
             if seq != self._seq:
                 continue  # 已被后续选择顶替，别再浪费一次启动
-            # 左侧大图用长正文：视口有多高都能填满，看得出版面节奏
-            html = jzcore.theme_preview_html(css, size[0], full=True)
+            # 左侧大图用长正文：视口有多高都能填满，看得出版面节奏。
+            # 视口宽是 CSS 像素（= 分辨率 / PPI 折算后的 dpr 分母），
+            # 出图交给 render_png 按同一个 ppi 缩放，两边才对得上。
+            dip, _dpr = jzcore.theme_viewport(size, ppi)
+            html = jzcore.theme_preview_html(css, dip[0], full=True)
             path, err, nobrowser = None, "", False
-            cached = _cache_path(html, size)
+            cached = _cache_path(html, size, ppi)
             try:
                 if os.path.isfile(cached) and os.path.getsize(cached) > 0:
                     path = cached
@@ -2087,7 +2138,7 @@ class ThemePicker:
                     # render_png 会确认截图真的落盘：浏览器没出图时抛
                     # RenderFailed（带原因），而不是把一个不存在的路径贴上去
                     path = await jzasync.run_sync(
-                        jzcore.render_png, hti, html, cached, size)
+                        jzcore.render_png, hti, html, cached, size, ppi)
             except jzcore.NoBrowser as e:
                 nobrowser, err = True, str(e)   # 原因一并带上，弹窗里能看出来
             except jzcore.RenderFailed as e:
