@@ -8,6 +8,7 @@
 
 import asyncio
 import atexit
+import bisect
 import hashlib
 import io
 import json
@@ -370,7 +371,7 @@ def _only_kind(s):
     return None
 
 
-def fix_line_heads(lines, keep=None):
+def fix_line_heads(lines, keep=None, origins=None, origin_out=None):
     """标点单独占一行 / 跑到行首 → 接回上一行。返回 (新行, 修好的行数)。
 
     只动两种坏行：整行只有收尾引号或逗号句号的、行首就是标点的。
@@ -379,13 +380,17 @@ def fix_line_heads(lines, keep=None):
 
     keep 是「不许动」的行下标集合（用户手动创建的章节标题行）：这些行既不
     往外并、也不许被上一行吸走，否则那一章的分章锚点就找不回来了。
+    origins / origin_out 是给「正文预览始终显示原文」用的行号映射：输入每行
+    来自原文第几行，输出与结果行一一对应（并走的行留在被并到的那一行上）。
     """
-    out, n, prot = [], 0, []
+    src = list(origins) if origins is not None else list(range(len(lines)))
+    out, out_src, n, prot = [], [], 0, []
     for i, raw in enumerate(lines):
         s = raw.strip()
         mine = keep is not None and i in keep
         if not s or mine or _is_block_line(s):
             out.append(raw)
+            out_src.append(src[i] if i < len(src) else i)
             prot.append(mine)
             continue
         prev = out[-1] if out else ""
@@ -402,7 +407,10 @@ def fix_line_heads(lines, keep=None):
                 n += 1
                 continue
         out.append(raw)
+        out_src.append(src[i] if i < len(src) else i)
         prot.append(False)
+    if origin_out is not None:
+        origin_out.extend(out_src)
     return out, n
 
 
@@ -449,7 +457,8 @@ def scan_para_issues(lines):
     return {"lone": lone, "blocks": blocks}
 
 
-def unwrap_paragraphs(lines, max_len=UNWRAP_MAX, keep=None):
+def unwrap_paragraphs(lines, max_len=UNWRAP_MAX, keep=None, origins=None,
+                      origin_out=None):
     """把空行之间被硬断的行接回去。返回 (新行, 合并处数, 跳过段数)。
 
     空行＝段落界，段内无条件全并 —— 不能靠“行尾有没有标点”判断，因为硬断点
@@ -457,11 +466,13 @@ def unwrap_paragraphs(lines, max_len=UNWRAP_MAX, keep=None):
 
     keep 是「不许动」的行下标集合（用户手动创建的章节标题行）：这些行自己
     单独成段，也不接下一行 —— 内容一字不改，分章锚点才定位得回来。
+    origins / origin_out 同 fix_line_heads：记录合并后的每一行来自原文第几行。
     """
-    out, merged, skipped, block = [], 0, 0, []
+    src = list(origins) if origins is not None else list(range(len(lines)))
+    out, out_src, merged, skipped, block, block_src = [], [], 0, 0, [], []
 
     def flush():
-        nonlocal block, merged, skipped
+        nonlocal block, block_src, merged, skipped
         if not block:
             return
         if len(block) > 1:
@@ -469,28 +480,36 @@ def unwrap_paragraphs(lines, max_len=UNWRAP_MAX, keep=None):
             if total > max_len:
                 skipped += 1
                 out.extend(block)
-                block = []
+                out_src.extend(block_src)
+                block, block_src = [], []
                 return
             acc = block[0]
             for x in block[1:]:
                 acc = _join_pair(acc, x)
                 merged += 1
             out.append(acc)
+            out_src.append(block_src[0])
         else:
             out.extend(block)
-        block = []
+            out_src.extend(block_src)
+        block, block_src = [], []
 
     for i, raw in enumerate(lines):
         s = raw.strip()
         if not s:
             flush()
             out.append(raw)
+            out_src.append(src[i] if i < len(src) else i)
         elif _is_block_line(s) or (keep is not None and i in keep):
             flush()                 # 标题单独成段，硬断点止于此
             out.append(raw)
+            out_src.append(src[i] if i < len(src) else i)
         else:
             block.append(raw)
+            block_src.append(src[i] if i < len(src) else i)
     flush()
+    if origin_out is not None:
+        origin_out.extend(out_src)
     return out, merged, skipped
 
 
@@ -1697,7 +1716,7 @@ def dedupe_chapter_titles(lines, protect=None, gone_out=None):
 
 
 def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=False,
-               want_trace=False, protect_lines=None):
+               want_trace=False, protect_lines=None, want_src=False):
     """按启用的规则清洗文本，返回 (新文本, 删除行数)。
 
     stats 若传入 dict，会写入 trimmed（只裁了行尾广告、正文得以保留的行数）、
@@ -1717,6 +1736,11 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
     （url / site / nav / moji / jsdup / dupchap / custom），label 只给自定义规则用
     （规则名或正则）。纯空格与空行不留记录。它只服务于「清洗内容汇总」的
     误删排查，平时不生成。
+    want_src=True 时在 stats 里写入 src：清洗后第 i 行来自**原始文件**第
+    src[i] 行（1 基；开了「合并句中断行」也仍然指原始文件行）。trace 里
+    每条同时多一个 orig（原始文件行号）。「已清洗内容」跳正文预览、以及
+    章节起点换算成原文行，都靠这份映射；只在这个入口生成，导出汇总不付
+    这份内存。
     protect_lines 是「用户手动创建的章节标题行」的原文文本（已 strip）：这些
     行任何规则都不许删、也不参与断行合并 —— 章节锚点一旦被洗掉，那一章就
     再也定位不回来了。
@@ -1735,27 +1759,47 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
     wrap_skip = 0
     blank_n = 0        # 删掉的空行数：不逐条进明细，只在汇总里单独计数
     trace = [] if want_trace else None
+    # 段落修复会把多行并成一行，之后 trace 里的 line 是「合并后的行号」。
+    # origin 记的是合并后第 i 行来自原始文件第几行（0 基），want_src 时
+    # 用它把行号还原到原文；没有段落修复时留空，行号本来就一一对应。
+    origin = []
 
     def _note(kind, txt, line, rule="", label=""):
-        """记一条清理明细。line 是原文行号；rule 是命中的内置规则 id，
+        """记一条清理明细。line 是合并后的原文行号；rule 是命中的内置规则 id，
         自定义规则记 kind=custom + label（规则名或正则），汇总据此写明
-        「为什么被清理」。"""
+        「为什么被清理」。want_src 时额外带 orig：原始文件里的行号。"""
         if trace is None:
             return
         t = (txt or "").strip()
         if t:
-            trace.append({"kind": kind, "text": t, "line": line,
-                          "rule": rule, "label": label})
+            rec = {"kind": kind, "text": t, "line": line,
+                   "rule": rule, "label": label}
+            if want_src:
+                try:
+                    # 没有段落修复时合并前后行号一一相同，orig 直接等于 line
+                    rec["orig"] = ((origin[int(line) - 1] + 1) if origin
+                                   else int(line))
+                except (TypeError, ValueError, IndexError):
+                    pass
+            trace.append(rec)
 
     # 段落修复放在所有逐行规则之前：后面那些规则（网址、导航、空行）看到合并
     # 后的行才判得准，否则“本节未完”这类被切碎的广告行会漏。
     if "punct" in on or "unwrap" in on:
         lines = text.splitlines()
+        origin = list(range(len(lines)))
         if "punct" in on:
-            lines, glued = fix_line_heads(lines, _keep_idx(lines, shield))
+            out_origin = []
+            lines, glued = fix_line_heads(
+                lines, _keep_idx(lines, shield), origins=origin,
+                origin_out=out_origin)
+            origin = out_origin
         if "unwrap" in on:
+            out_origin = []
             lines, merged, wrap_skip = unwrap_paragraphs(
-                lines, UNWRAP_MAX, _keep_idx(lines, shield))
+                lines, UNWRAP_MAX, _keep_idx(lines, shield), origins=origin,
+                origin_out=out_origin)
+            origin = out_origin
         text = "\n".join(lines)
     prev_blank = False
     use_url = "url" in on
@@ -2010,6 +2054,14 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
         if trace is not None:
             stats["trace"] = trace
             stats["trace_n"] = len(trace)
+        if want_src:
+            # 清洗后第 i 行 ← 原始文件第 src[i] 行（1 基）。out_src 记的是
+            # 「合并后」的行号，再用 origin 还原到真正的原文行：正文预览显示
+            # 原文、章节起点和已清洗内容跳转都按这一份映射走。
+            stats["src"] = [
+                origin[x - 1] + 1 if origin and 0 < x <= len(origin) else x
+                for x in out_src
+            ]
     return "\n".join(out) + ("\n" if out else ""), removed
 
 
@@ -2681,10 +2733,28 @@ def manual_records(entries):
     return out
 
 
-def manual_lines(entries, text):
-    """手工章节的原文行号 → 这段文本里的行号，返回 {行号: 章节名}。
+def _src_row(src, line1):
+    """原文行号（1 基）→ 清洗后行下标（0 基）。
 
-    同一行只留一条（后记的覆盖先记的），切分时一行里不会长两个标题。
+    该行被清洗规则删掉时，落到它下面第一条还在的行：手动建章的位置正好
+    是「这个删除点的上下文」，不会因为删了几行就整章错位。
+    """
+    if not src:
+        return 0
+    i = bisect.bisect_left(src, max(1, int(line1)))
+    return min(i, len(src) - 1)
+
+
+def manual_lines(entries, text, src=None, raw_lines=None):
+    """手工章节记录 → 这段 text 里的行号，返回 {行号: 章节名}。
+
+    text 是准备交给 split_chapters 的正文（通常是清洗后的）。手工记录的
+    line 以**原始文件**行号为准；src 是 clean_text 给出的「清洗后第 i 行
+    来自原文第几行」，有它才能把原文行号换成 text 里的下标。
+
+    raw_lines 可选：原文逐行。用来识别旧版记录（旧版预览显示的是清洗后
+    文本，记录里的 line 实际上是 text 行号）并按内容兜底。没有 src 时
+    退回旧语义，直接按 text 行号定位，保证旧索引和测试仍能工作。
     """
     recs = manual_records(entries)
     if not recs:
@@ -2692,10 +2762,72 @@ def manual_lines(entries, text):
     lines = text.splitlines()
     if not lines:
         return {}
+    src = list(src or [])
+    if src and len(src) != len(lines):
+        src = []                    # 映射与正文不配套：宁可按旧语义，也不乱指
+    raw_n = len(raw_lines) if raw_lines is not None else 0
     got = {}
     for r in recs:
-        got[_locate_line(r, lines)] = r["title"]
+        old_pos = _locate_line(r, lines)
+        new_pos = None
+        if src:
+            idx = _src_row(src, r["line"] + 1)
+            # 换成 text 行号后仍按内容找一遍：保护行被原样保留时能精确命中
+            new_pos = _locate_line({"line": idx, "text": r["text"], "rows": 0},
+                                   lines)
+        # 两个候选里优先选「内容真的对得上」的那个；都因为清洗改写而
+        # 对不上时，再按记录里的 rows（原文行数 / 旧预览行数）判断。
+        hit_new = (new_pos is not None
+                   and lines[new_pos].strip() == r["text"])
+        hit_old = lines[old_pos].strip() == r["text"]
+        if hit_new != hit_old:
+            pos = new_pos if hit_new else old_pos
+        elif raw_n and r["rows"] == raw_n and new_pos is not None:
+            pos = new_pos
+        elif r["rows"] and r["rows"] == len(lines):
+            pos = old_pos
+        else:
+            pos = new_pos if new_pos is not None else old_pos
+        got[pos] = r["title"]
     return got
+
+
+def locate_source_line(lines, line1, snippet=""):
+    """在原文里定位一条清理明细，返回 (0 基行号, 状态)。
+
+    状态：
+      exact   —— 行号在范围内，且内容（若给了）就在这一行；
+      shifted —— 行号对不上，但按内容在别处找到了（附近优先，再扫全文）；
+      guess   —— 行号越界且内容也找不到，只能夹到最近行。
+
+    正文预览始终显示原文，所以「已清洗内容」的原始行号优先直接使用；
+    clean_text 的 orig 已经处理过合并断行，这里只兜住文件被改过/记录
+    过期的少数情况，避免跳过去一片空白。
+    """
+    lines = list(lines or [])
+    n = len(lines)
+    if n <= 0:
+        return 0, "guess"
+    try:
+        want = int(line1) - 1
+    except (TypeError, ValueError):
+        want = 0
+    in_range = 0 <= want < n
+    want = min(max(want, 0), n - 1)
+    needle = to_halfwidth((snippet or "").strip()).replace("\u3000", " ")
+    if not needle:
+        return want, ("exact" if in_range else "guess")
+    if in_range and needle in to_halfwidth(lines[want]).replace("\u3000", " "):
+        return want, "exact"
+    best = None
+    for i, ln in enumerate(lines):
+        if needle in to_halfwidth(ln).replace("\u3000", " "):
+            d = abs(i - want)
+            if best is None or d < best[0]:
+                best = (d, i)
+    if best is not None:
+        return best[1], "shifted"
+    return want, "guess"
 
 
 def _locate_line(rec, lines):

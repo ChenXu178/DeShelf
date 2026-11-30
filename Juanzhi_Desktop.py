@@ -430,7 +430,7 @@ TEXTS = {
         "cleaned_col_rule": "匹配规则",
         "cleaned_col_text": "文本内容",
         "cleaned_detail": "选中内容：{0}",
-        "cleaned_detail_none": "选中一行可在此查看完整内容",
+        "cleaned_detail_none": "选中一行可在此查看完整内容；双击打开原文预览并定位",
         "cleaned_copy_sel": "复制选中",
         "cleaned_copy_all": "复制全部",
         "cleaned_copy_none": "未选择内容",
@@ -519,6 +519,9 @@ TEXTS = {
         "chap_win_title": "正文预览 · {0}",
         "chap_win_meta": "{0} · 第 {1}/{2} 章 · 全书 {3} 行",
         "chap_win_loaded": "已载入第 {0}–{1} 行 / 共 {2} 行",
+        # 从「已清洗内容」跳到原文预览：行号对不上时按内容兜底
+        "chap_locate_shifted": "原文行号已变化，已按内容就近定位",
+        "chap_locate_guess": "未找到对应原文，已定位到最近位置",
         # 预览窗口底栏：选中一行后才能复制/建章
         "chap_win_copy": "复制",
         "chap_win_new": "创建章节",
@@ -766,7 +769,8 @@ TEXTS = {
         "cleaned_col_rule": "Matched rule",
         "cleaned_col_text": "Removed text",
         "cleaned_detail": "Selected: {0}",
-        "cleaned_detail_none": "Select a row to see its full text here",
+        "cleaned_detail_none": "Select a row to see its full text here; "
+                               "double-click opens the original preview at that line",
         "cleaned_copy_sel": "Copy selected",
         "cleaned_copy_all": "Copy all",
         "cleaned_copy_none": "Nothing selected",
@@ -857,6 +861,8 @@ TEXTS = {
         "chap_win_title": "Text preview \u00b7 {0}",
         "chap_win_meta": "{0} \u00b7 chapter {1}/{2} \u00b7 {3} lines in total",
         "chap_win_loaded": "Lines {0}\u2013{1} of {2} loaded",
+        "chap_locate_shifted": "Original line moved; located by content nearby",
+        "chap_locate_guess": "Original position not found; jumped to the nearest line",
         "chap_win_copy": "Copy",
         "chap_win_new": "New chapter",
         "chap_win_copied": "Copied",
@@ -2758,11 +2764,15 @@ class ChapterReader:
     （上方垫 CHAP_VIEW_BACK 行 + 一屏 CHAP_VIEW_CHUNK 行），之后照旧滚动续载。
     """
 
-    def __init__(self, master, book, text, starts, target=0, S=None, on_create=None):
+    def __init__(self, master, book, text, starts, target=0, S=None, on_create=None,
+                 show_create=True, row=None):
         self.S = S or TEXTS[ZH]
         self.book = book
         # 手动创建的章节标题就落在这一行（0 基原文行号），on_create 用它定位
         self.on_create = on_create
+        # 「创建章节」只在从章节列表进入时给：从「已清洗内容」跳进来是查误删，
+        # 不该顺手把一行清洗残留建成新章。
+        self.show_create = bool(show_create)
         # 原文逐行原样留着：不 strip、不合并空行，空行也各占一行、也有行号
         self.lines = text.splitlines() or [""]
         self.rows = len(self.lines)
@@ -2786,7 +2796,7 @@ class ChapterReader:
         self._hit_src = ""          # 上次搜索用的正则原文：一样就是「下一个」
         self._hit_more = False      # 命中数撞了 CHAP_FIND_MAX 的上限
         self._build(master, book)
-        self.jump_to(target)
+        self.jump_to(target, row=row)
 
     # -------------------------------------------------------- 界面
     def _build(self, master, book):
@@ -2805,13 +2815,15 @@ class ChapterReader:
         bar.pack(side="bottom", fill="x", padx=px(10), pady=px(10))
         ttk.Button(bar, text=S["re_close"], style="Soft.TButton",
                    command=self._close).pack(side="right")
-        # 复制 / 创建章节：贴在「关闭」左边，未选中任何行时一律置灰
-        self.btn_new = ttk.Button(bar, text=S["chap_win_new"], style="Accent.TButton",
-                                  state="disabled", command=self._create)
-        self.btn_new.pack(side="right", padx=(px(6), px(16)))
+        # 复制 / 创建章节：贴在「关闭」左边，未选中任何行时一律置灰。
+        # 从「已清洗内容」跳进来时只留「复制」，不提供建章入口。
+        if self.show_create:
+            self.btn_new = ttk.Button(bar, text=S["chap_win_new"], style="Accent.TButton",
+                                      state="disabled", command=self._create)
+            self.btn_new.pack(side="right", padx=(px(6), px(16)))
         self.btn_copy = ttk.Button(bar, text=S["chap_win_copy"], style="Soft.TButton",
                                    state="disabled", command=self._copy)
-        self.btn_copy.pack(side="right", padx=(0, 0))
+        self.btn_copy.pack(side="right", padx=(0, 0 if self.show_create else px(16)))
         self.stat = tk.Label(bar, text="", bg=BG, fg=MUTED, font=FONT_S, anchor="w")
         self.stat.pack(side="left")
 
@@ -2909,18 +2921,26 @@ class ChapterReader:
             self.txt.insert("1.0" if prepend else "end", *args)
 
     # -------------------------------------------------------- 装载 / 定位
-    def jump_to(self, pos):
-        """打开时定位到第 pos 章：先只装载这一章附近的一段，再把它滚到窗口中间。"""
+    def jump_to(self, pos, row=None):
+        """打开时定位到第 pos 章；给了 row 就再精确到那一行。
+
+        row 是 0 基的预览行号（从「已清洗内容」按原文行号换算而来）：装载与
+        居中都以它为准，并把这一行选中，方便直接对照被删内容的前后文。
+        只给 pos 时行为与原来完全一致，落在章节标题行。
+        """
         pos = min(max(int(pos), 0), len(self.starts) - 1)
         target = self.starts[pos]
-        a = max(0, target - CHAP_VIEW_BACK)
+        anchor = target if row is None else min(max(int(row), 0), self.rows - 1)
+        a = max(0, anchor - CHAP_VIEW_BACK)
         b = min(self.rows, a + CHAP_VIEW_CHUNK)
         self._load(a, b, before=False)
-        self._center_on(target)
+        self._center_on(anchor)
         # 标题栏里的章名直接取原文那一行：与正文逐字一致，不做二次拼装
         self.meta.configure(text=self.S["chap_win_meta"].format(
             self.lines[target].strip() or "—", pos + 1, len(self.starts),
             "{:,}".format(self.rows)))
+        if row is not None:
+            self._select_row(anchor)
         self._safe(self.txt.focus_set)
 
     def _center_on(self, target):
@@ -3037,6 +3057,22 @@ class ChapterReader:
         except (tk.TclError, ValueError):
             pass
         return "break"  # 不落到默认绑定：否则会变成字符级选择 + 插入光标
+
+    def _select_row(self, row):
+        """按 0 基行号选中一整行（正文与行号栏一起高亮），供点击与定位共用。"""
+        if self._hi <= self._lo:
+            return
+        try:
+            row = min(max(int(row), self._lo), self._hi - 1)
+            line = row - self._lo + 1
+            self.txt.tag_remove("rowsel", "1.0", "end")
+            self.txt.tag_add("rowsel", "%d.0" % line, "%d.0" % (line + 1))
+            # 插入标记跟着落在这行：获得焦点时 Tk 会 see(insert)，不先挪过来
+            # 的话点一行就被滚走；顺带方向键/翻页也从这一行继续
+            self.txt.mark_set("insert", "%d.0" % line)
+            self._sel_changed(True)   # 选中了：复制（以及建章，若显示）解除置灰
+        except (tk.TclError, ValueError):
+            pass
 
     def _sel_changed(self, on):
         """按「有没有选中行」启停底栏两个按钮（置灰 = 点了也不响应）。"""
@@ -5477,19 +5513,33 @@ class App:
         这是同步入口，只给脚本/测试用（内部临时起一个事件循环）；
         界面走 show_cleaned_items 的协程版，读盘与清洗都在线程池里。
         """
-        return jzasync.run_blocking(self._cleaned_items_async(b, self.active_rules()))
+        # 给 ctx 一个空字典：让明细走和界面完全相同的「原始行号」出口
+        return jzasync.run_blocking(
+            self._cleaned_items_async(b, self.active_rules(), {}))
 
-    async def _cleaned_items_async(self, b, rules):
-        """协程：读盘 + 按当前规则现洗一遍取明细（几十万字也不压主线程）。"""
+    async def _cleaned_items_async(self, b, rules, ctx=None):
+        """协程：读盘 + 按当前规则现洗一遍取明细（几十万字也不压主线程）。
+
+        ctx 非空时顺带留下三样东西：raw（原始正文）、clean（清洗后正文）、
+        src（清洗后第 i 行来自原始文件第几行）。正文预览始终显示原始正文，
+        所以预加载要用 raw + src 把章节起点换回原文；clean 只用于切分。
+        """
         lang = "en" if self.lang == EN else "zh"
         stats = {}
         adds = jzcore.manual_records(b.get("chap_add"))
         text = await jzcore.load_text_async(b["path"])
         # 手工章节的标题行不许被算成“被清洗掉”：与导出时同样交给 protect_lines
-        await jzcore.clean_text_async(
+        cleaned, _removed = await jzcore.clean_text_async(
             text, rules, stats, self.custom_rules, want_trace=True,
-            protect_lines=_chap_protect(adds))
-        rows = [(e.get("line"), jzcore.trace_reason(e, lang), e.get("text") or "")
+            protect_lines=_chap_protect(adds), want_src=ctx is not None)
+        if ctx is not None:
+            ctx["raw"] = text
+            ctx["clean"] = cleaned
+            ctx["src"] = list(stats.get("src") or [])
+        # 表格里的「原文行号」优先用 trace 的 orig（原始文件行号）；
+        # 没有 want_src 的旧入口退回 line，保持脚本/测试兼容。
+        rows = [((e.get("orig") or e.get("line")), jzcore.trace_reason(e, lang),
+                 e.get("text") or "")
                 for e in (stats.get("trace") or [])]
         title = b.get("title") or os.path.splitext(b.get("name") or "")[0]
         return title, rows, int(stats.get("blank") or 0)
@@ -5514,9 +5564,15 @@ class App:
         if getattr(self, "_cleaned_busy", False):
             return          # 上一轮还在算（按钮已置灰，这里兜住快捷键/连点）
         name = b.get("title") or os.path.splitext(b.get("name") or "")[0]
+        # tk 变量只能在主线程读：分章规则与手工章节一并取好再交给协程，
+        # 明细算完后直接用同一份参数预加载正文预览。
+        rules = self.active_rules()
+        p = {"custom": self._re_for(b, self.custom_re.get().strip() or None),
+             "rules": rules, "adds": jzcore.manual_records(b.get("chap_add"))}
+        ctx = {}
         self.set_cleaned_busy(True)
         self.status_var.set(S["st_chap_read"].format(name))
-        self.run_bg(self._cleaned_items_job(b, self.active_rules()), "cleaned")
+        self.run_bg(self._cleaned_items_job(b, rules, p, ctx), "cleaned")
 
     def set_cleaned_busy(self, busy):
         """「已清洗内容」按钮的忙闲：算的时候置灰，算完恢复。
@@ -5534,17 +5590,29 @@ class App:
         except tk.TclError:
             pass            # 窗口已经关了：状态无所谓
 
-    async def _cleaned_items_job(self, b, rules):
+    async def _cleaned_items_job(self, b, rules, p, ctx):
         title = rows = blank = None
         err = None
         try:
-            title, rows, blank = await self._cleaned_items_async(b, rules)
+            title, rows, blank = await self._cleaned_items_async(b, rules, ctx)
         except Exception as e:
             err = e
+        # 明细算完顺手把正文预览要的切分也备好：直接用刚洗出的文本走同一条
+        # 切分路径（_chap_build_async），双击时就能命中切分缓存、立刻定位。
+        # 预加载失败不影响列表：双击时仍会走正常加载并把错误提示出来。
+        if err is None and ctx.get("clean") is not None:
+            try:
+                full, custom, starts, raw_text = await self._chap_build_async(
+                    b, p, ctx["clean"], raw=ctx.get("raw"), src=ctx.get("src"))
+                ctx.update({"full": full, "custom": custom, "starts": starts,
+                            "text": raw_text})
+            except Exception:
+                ctx.pop("full", None)
+                ctx.pop("starts", None)
         # 不管成功失败都要回主线程恢复按钮：失败时还得能再点一次
-        self.ui_call(self._cleaned_items_done, title, rows, blank, err)
+        self.ui_call(self._cleaned_items_done, b, title, rows, blank, err, ctx)
 
-    def _cleaned_items_done(self, title, rows, blank, err):
+    def _cleaned_items_done(self, b, title, rows, blank, err, ctx):
         """主线程：先恢复按钮与状态栏，再按结果开窗或提示。"""
         S = self.S
         self.set_cleaned_busy(False)
@@ -5552,9 +5620,14 @@ class App:
         if err is not None:
             messagebox.showerror(S["d_preview_fail"], str(err))
             return
-        self._open_cleaned_items(title, rows, blank)
+        # 切分预加载成功就先写进正文预览的缓存：双击明细时直接命中，
+        # 不必再读盘/清洗/切一遍（缓存键与 show_chap_content 完全一致）。
+        if ctx.get("full") and ctx.get("starts"):
+            self._chap_cache_put(b, ctx["custom"], ctx["full"], ctx["starts"],
+                                 ctx["text"])
+        self._open_cleaned_items(b, title, rows, blank)
 
-    def _open_cleaned_items(self, title, rows, blank):
+    def _open_cleaned_items(self, b, title, rows, blank):
         """主线程：把明细填进列表弹窗（纯界面，不再读盘/清洗）。"""
         S = self.S
         w = tk.Toplevel(self.root)
@@ -5631,8 +5704,33 @@ class App:
             self.root.clipboard_append(text)
             hint.set(S["cleaned_copied"].format(len(got)))
 
+        def _preview_row(line):
+            """明细里的原文行号（1 基）→ 原文正文行下标（0 基）。
+
+            正文预览显示的就是原始文件，这里不再经过清洗后的 src 映射；
+            行号越界/内容对不上由 _open_reader 里的 locate_source_line 兜底。
+            """
+            try:
+                return max(0, int(line) - 1)
+            except (TypeError, ValueError):
+                return None
+
+        def _open_preview(e=None):
+            """双击明细：打开原文预览并定位到这条内容附近（不再复制）。"""
+            iid = tv.identify_row(e.y) if e is not None else None
+            if e is not None and not iid:
+                return "break"       # 双击表头/空白处不拿已选中的行开预览
+            if iid:
+                tv.selection_set(iid)
+            got = _picked()
+            if not got:
+                return "break"
+            self.show_chap_content(row=_preview_row(got[0][0]), book=b,
+                                   expect=got[0][2], allow_create=False)
+            return "break"
+
         tv.bind("<<TreeviewSelect>>", _on_sel)
-        tv.bind("<Double-1>", lambda _e: _copy("sel"))  # 双击即复制这一条
+        tv.bind("<Double-1>", _open_preview)
 
     def start_clean(self):
         """批量清洗：对勾选书籍按当前规则清洗，结果缓存到内存供后续分章/导出复用。"""
@@ -5674,9 +5772,13 @@ class App:
                     # 手工建章的标题行不许被洗掉：否则那一章在清洗后的正文里失锚
                     text, removed = await jzcore.clean_text_async(
                         text, rules, st, self.custom_rules, want_trace=True,
+                        want_src=True,
                         protect_lines=_chap_protect(
                             jzcore.manual_records(b.get("chap_add"))))
                     b["_clean"] = text  # 清洗快照：分章/导出优先使用（与 Web 版一致）
+                    # 清洗快照对应的行号映射：正文预览显示原文时，章节起点与
+                    # 手工章节记录都要靠它换回原始文件行。
+                    b["_clean_src"] = st.get("src") or []
                     # 清理明细随快照一起留着：「导出分发」的清洗内容汇总直接复用它，
                     # 免得为了出一份汇总把已经洗过的正文再洗一遍
                     b["_clean_trace"] = st.get("trace") or []
@@ -5880,31 +5982,55 @@ class App:
                 "rules": self.active_rules(),
                 "adds": jzcore.manual_records(b.get("chap_add"))}
 
-    async def _chap_build_async(self, b, p):
+    async def _chap_build_async(self, b, p, text=None, raw=None, src=None):
         """协程：读盘 + 清洗 + 切分，返回 (完整切分结果, 生效正则, 起始行, 原文)。
 
-        起始行是每章标题在原文里的行号（0 基），正文预览按它定位并按原文
-        逐行显示（空行、缩进、特殊空白一律原样保留，不做任何压缩）。
+        起始行是每章标题在**原始文件**里的行号（0 基），最后一项返回的也是
+        未经清洗/修改的原文 —— 正文预览始终显示原文，章节定位再用起始行。
+        切分本身仍以清洗后的正文为准（广告/导航删掉后才不会误判标题），
+        所以要把切分得到的行号经 src（清洗后第 i 行来自原文第几行）换回来。
         这里不剔除「已删除的章节」：删除记录随时会变，统一由 _chap_final 处理。
-        用户手动创建的章节（b["chap_add"]）在这里并进切分结果：清洗时先护住
-        它们标题行的原文，再按记录里的行号（洗过牌就按内容）落位。
+        用户手动创建的章节（b["chap_add"]）按原始行号记录，交给
+        jzcore.manual_lines 换算成待切正文里的行号。
 
+        text/raw/src 可以预先给好（「已清洗内容」刚算出的那一份），省掉一次
+        读盘与清洗；没给齐就自己从磁盘读原文重算，宁可多算也不让映射错位。
         耗时全在线程池：几十万字的书读盘、清洗、正则切分都不占事件循环，
         弹窗（正文预览 / 已清洗内容 / 章节树）因此能立刻开、内容算完再填。
         """
         adds = p["adds"]
-        text = b.get("_clean")
         if text is None:
-            text = await jzcore.load_text_async(b["path"])
+            text = b.get("_clean")
+            src = b.get("_clean_src") if text is not None else None
+        if raw is None:
+            raw = await jzcore.load_text_async(b["path"])
+        raw_lines = raw.splitlines()
+        raw_n = len(raw_lines)
+        # src 必须与清洗后正文逐行对应，且原文行号不能越出当前原文；
+        # 旧快照/缺映射/文件被改短时重算，不能拿错位行号去开预览
+        # （那会出现「跳过去找不到对应文本」）。
+        src_ok = (bool(src) and text is not None
+                  and len(src) == len(text.splitlines())
+                  and src[0] >= 1 and src[-1] <= raw_n)
+        if not src_ok:
             if p["rules"]:
+                stats = {}
                 text, _r = await jzcore.clean_text_async(
-                    text, p["rules"], None, self.custom_rules,
-                    protect_lines=_chap_protect(adds))
+                    raw, p["rules"], stats, self.custom_rules,
+                    protect_lines=_chap_protect(adds), want_src=True)
+                src = stats.get("src") or []
+            else:
+                text = raw
+                src = list(range(1, raw_n + 1))
         located = await jzcore.split_chapters_located_async(
-            text, p["custom"], jzcore.manual_lines(adds, text))
+            text, p["custom"],
+            jzcore.manual_lines(adds, text, src=src, raw_lines=raw_lines))
         chapters = [(t, body) for t, body, _ln in located]
-        starts = [ln for _t, _body, ln in located]
-        return chapters, p["custom"], starts, text
+        # 清洗后行号 → 原始文件行号；被删标题不可能出现在切分结果里，
+        # 这里只做越界保护。
+        starts = [src[ln] - 1 if 0 <= ln < len(src) else 0
+                  for _t, _body, ln in located]
+        return chapters, p["custom"], starts, raw
 
     def load_chap_data(self, b, then, label="chap"):
         """主线程入口：取参 → 后台协程切这本书 → 回主线程调 then。
@@ -6144,40 +6270,75 @@ class App:
                             "full": full, "starts": starts, "text": text,
                             "add": self._chap_add_sig(b)}
 
-    def show_chap_content(self, pos):
-        """双击某一章 → 打开逐行正文窗口，定位到这一章（只载入附近的行）。
+    def show_chap_content(self, pos=None, row=None, book=None, allow_create=True,
+                          expect=None):
+        """双击章节 / 已清洗内容 → 打开逐行正文窗口并定位。
 
-        正文窗口只渲染目标章上下若干行，滚动时再向上/下补，避免整本书一次性
-        插进 Text：几十万字的书开窗也不会卡顿。
+        pos 是章节下标（章节列表用）；row 是 0 基**原文**行号（已清洗内容
+        用，对应关系见 jzcore.clean_text 的 src / orig）；expect 是那条清理
+        明细的文本，行号对不上时按它在原文里兜底查找；book 明确指定书，避免
+        清洗页误用分章页残留的 _chap_view_book；allow_create=False 时窗口
+        底栏不出现「创建章节」。
+
+        预览始终显示未经清洗的原文；切分仍用清洗后正文，章节起点已在
+        _chap_build_async 里换回原文行。窗口只渲染目标位置上下若干行，
+        滚动时再向上/下补，避免整本书一次性插进 Text。
         原文与切分走切分缓存；没有缓存就在后台协程里现切（读盘 + 清洗 +
         正则切分都不占主线程），算好再开窗 —— 双击不会把窗口冻住。
         """
         S = self.S
-        b = self._chap_view_book or self.picked_book()
+        b = book or self._chap_view_book or self.picked_book()
         if not b:
             messagebox.showinfo(S["d_no_sel"], S["d_no_sel_msg"])
             return
+        if pos is None:
+            pos = 0
         custom = self._re_for(b, self.custom_re.get().strip() or None)
         cache = self._chap_cache_get(b, custom)
         if cache:
-            self._open_reader(b, cache["full"], cache["starts"], cache["text"], pos)
+            self._open_reader(b, cache["full"], cache["starts"], cache["text"], pos,
+                              row=row, allow_create=allow_create, expect=expect)
             return
-        self.load_chap_data(b, lambda full, _c, starts, text, err:
-                            self._reader_loaded(b, pos, full, starts, text, err),
-                            "reader")
+        # 数据没预加载好：仍走同一条后台切分路径，算完回主线程再定位。
+        # row/expect 必须连同加载结果一起回传，不能在加载前拿旧 starts 先算。
+        self.load_chap_data(
+            b, lambda full, _c, starts, text, err:
+            self._reader_loaded(b, pos, row, allow_create, expect,
+                                full, starts, text, err),
+            "reader")
 
-    def _reader_loaded(self, b, pos, full, starts, text, err):
+    def _reader_loaded(self, b, pos, row, allow_create, expect, full, starts,
+                       text, err):
         if self._chap_error(err, "d_chap_fail"):
             return
-        self._open_reader(b, full, starts, text, pos)
+        self._open_reader(b, full, starts, text, pos, row=row,
+                          allow_create=allow_create, expect=expect)
 
-    def _open_reader(self, b, full, starts, text, pos):
+    def _open_reader(self, b, full, starts, text, pos, row=None, allow_create=True,
+                     expect=None):
         """主线程：按完整切分结果开正文窗口（删章只改目录，起始行按下标取）。"""
         S = self.S
         if not full or not starts or not text:
             return
         _chapters, _ck, _gone, idx = self._chap_final(b, full)
         starts = [starts[i] for i in idx]
+        note = None
+        if row is not None:
+            # 预览拿到的 text 是原文；原始行号优先直接信，文件被改过/记录过期
+            # 时按明细内容就近兜底，并把「已偏移/只能估计」写在右上角。
+            try:
+                row, state = jzcore.locate_source_line(
+                    text.splitlines(), int(row) + 1, expect or "")
+            except (TypeError, ValueError):
+                row, state = 0, "guess"
+            if state == "shifted":
+                note = S["chap_locate_shifted"]
+            elif state == "guess":
+                note = S["chap_locate_guess"]
+            # 行定位以「删章之后仍在目录里的起始行」为准：目标行落在被删章里时，
+            # 二分自然会落到并入后的相邻章，不会指到不存在的下标。
+            pos = max(0, bisect.bisect_right(starts, row) - 1)
+        pos = min(max(int(pos), 0), len(starts) - 1)
         # 同一时间只留一个正文窗口：再双击直接换成新的一章，不堆一屏子窗口
         old = getattr(self, "_chap_win", None)
         if old is not None:
@@ -6186,8 +6347,12 @@ class App:
             except Exception:
                 pass
         try:
-            self._chap_win = ChapterReader(self.root, b, text, starts, pos, S,
-                                           on_create=self.create_chapter)
+            self._chap_win = ChapterReader(
+                self.root, b, text, starts, pos, S,
+                on_create=self.create_chapter if allow_create else None,
+                show_create=allow_create, row=row)
+            if note:
+                self._chap_win._hint(note, MUTED)
         except tk.TclError:
             self._chap_win = None
 
@@ -6530,17 +6695,33 @@ class App:
                 try:
                     adds = jzcore.manual_records(b.get("chap_add"))
                     text = b.get("_clean")
+                    src = b.get("_clean_src") if text is not None else None
+                    raw = None
                     if text is None:
-                        text = await jzcore.load_text_async(b["path"])
+                        raw = await jzcore.load_text_async(b["path"])
                         if rules:
+                            st = {}
                             text, _r = await jzcore.clean_text_async(
-                                text, rules, None, self.custom_rules,
-                                protect_lines=_chap_protect(adds))
+                                raw, rules, st, self.custom_rules,
+                                protect_lines=_chap_protect(adds),
+                                want_src=bool(adds))
+                            src = st.get("src") if adds else None
+                        else:
+                            text = raw
+                            src = list(range(1, len(text.splitlines()) + 1))
+                    elif adds and not src:
+                        # 旧快照没有行号映射：读一遍原文，至少让内容兜底有原文行
+                        raw = await jzcore.load_text_async(b["path"])
+                    if src and len(src) != len(text.splitlines()):
+                        src = None
                     # 本书有自己的规则就用自己的；规则变了先作废旧的删章下标
                     re_used = self._re_for(b, custom)
                     self._chap_rule_sync(b, re_used, save=False)
                     full = await jzcore.split_chapters_async(
-                        text, re_used, jzcore.manual_lines(adds, text))
+                        text, re_used,
+                        jzcore.manual_lines(
+                            adds, text, src=src,
+                            raw_lines=raw.splitlines() if raw is not None else None))
                     # 手动删掉的章只去掉目录条目（正文并进邻章），批量章数与导出一致
                     chapters, _kept = self._chap_apply_del(b, full)
                     gone = len(full) - len(chapters)
@@ -6641,8 +6822,9 @@ class App:
                     # 原地覆盖始终从磁盘原文按当前规则重洗写回；其余模式优先用内存清洗快照
                     raw = None
                     text = None
+                    src = None
                     removed = 0
-                    st = {} if want_sum else None
+                    st = {}
                     trace = None
                     blank_n = 0
                     if mode == "inplace":
@@ -6653,6 +6835,7 @@ class App:
                             raw = await jzcore.load_text_async(b["path"])
                         else:
                             # 清洗页已经洗过：直接复用当时记下的清理明细，与快照一致
+                            src = b.get("_clean_src")
                             trace = b.get("_clean_trace")
                             blank_n = int(b.get("_clean_blank") or 0)
                     # 「插图链接校验」和「下载插图链接」同开时只跑一趟网络：先把候选链接
@@ -6674,22 +6857,35 @@ class App:
                             notes.append(S["log_img_timeout"].format(
                                 pstate.get("done", 0), pstate.get("total", 0)))
                     adds = jzcore.manual_records(b.get("chap_add"))
+                    raw_map = raw
                     if raw is not None:
                         text = raw
                         if rules:
                             text, removed = await jzcore.clean_text_async(
                                 text, rules, st, self.custom_rules,
                                 jzcore.verify_cache(prefetch) if prefetch else None,
-                                want_trace=want_sum,
+                                want_trace=want_sum, want_src=bool(adds),
                                 protect_lines=_chap_protect(adds))
+                            if adds:
+                                src = st.get("src")
                             if want_sum:
                                 trace = st.get("trace")
                                 blank_n = st.get("blank", 0)
+                    elif adds and not src:
+                        # 旧清洗快照没有映射：读原文只为按内容兜底定位手工章
+                        raw_map = await jzcore.load_text_async(b["path"])
+                    if src and text and len(src) != len(text.splitlines()):
+                        src = None
                     re_used = self._re_for(b, custom)
                     self._chap_rule_sync(b, re_used, save=False)  # 规则变了先作废删章下标
-                    # 手工建章按记录的行号并回切分结果：导出与预览看到的是同一套目录
+                    # 手工建章按原文行号记录，切分前换成清洗正文里的行号：
+                    # 导出与预览看到的是同一套目录
                     full = await jzcore.split_chapters_async(
-                        text, re_used, jzcore.manual_lines(adds, text))
+                        text, re_used,
+                        jzcore.manual_lines(
+                            adds, text, src=src,
+                            raw_lines=(raw_map.splitlines()
+                                       if raw_map is not None else None)))
                     # 「试分章节」里右键删掉的章只在目录里消失，正文已并进邻章，
                     # TOC 与列表保持一致
                     chapters, _kept = self._chap_apply_del(b, full)
