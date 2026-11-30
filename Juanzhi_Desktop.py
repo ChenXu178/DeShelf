@@ -423,6 +423,10 @@ TEXTS = {
         "log_rules_saved": "规则已导出到 {0}",
         "log_rules_edit": "自定义规则已更新：{0} 条",
         "b_preview": "预览效果",
+        "lab_clean_pick": "预览书籍：",
+        "clean_pick_empty": "无已选书籍：请先在①扫描入库勾选要清洗的书",
+        "clean_pick_ready": "已选择《{0}》，点「预览效果」查看清洗结果",
+        "clean_pick_stale": "已切换书籍，正在刷新预览…",
         "b_cleaned": "已清洗内容",
         "cleaned_title": "已清洗内容 · 《{0}》",
         "cleaned_head": "共 {0} 条清理记录 · 删除空行 {1} 行（空行与空格不逐条列出）",
@@ -440,7 +444,7 @@ TEXTS = {
         "prog_clean": "清洗 {0}/{1}：《{2}》",
         "st_clean_done": "已清洗 {0} 本 · 共删除 {1} 行",
         "log_clean_done": "批量清洗完成：{0} 本 · 删除 {1} 行",
-        "clean_hint": "  对第一本勾选的书试跑：左边原文（被清洗的部分标红）、右边清洗后",
+        "clean_hint": "  对下拉框所选书籍试跑：左边原文（被清洗的部分标红）、右边清洗后",
         "col_pre": "清洗前", "col_post": "清洗后",
         "cmp_var": "删除 {0} 行，{1} → {2} 字",
         "cmp_var_cut": "删除 {0} 行、另 {3} 行只裁了行尾网址，{1} → {2} 字",
@@ -450,7 +454,7 @@ TEXTS = {
         "cmp_merge": "，合并断行 {0} 处",
         "cmp_glue": "，标点接回上一行 {0} 处",
         "cmp_wrap_skip": "（{0} 段过长未合并）",
-        "cmp_hint_lone": "；另有 {0} 处标点独占一行，勾选「标点单独占一行」可修",
+        "cmp_hint_lone": "；另有 {0} 处标点独占一行，勾选「标点单独占一行」即可修复",
         "cmp_hint_wrap": "；另有 {0} 段疑似句中硬断，勾选「合并句中断行」可合并",
         # 页3 分章
         "re_label": "章节正则（留空使用内置中文规则库）：",
@@ -761,6 +765,10 @@ TEXTS = {
         "log_rules_saved": "Rules exported to {0}",
         "log_rules_edit": "Custom rules updated: {0}",
         "b_preview": "Preview",
+        "lab_clean_pick": "Preview book:",
+        "clean_pick_empty": "No books selected \u2014 select some on the Scan Library tab first",
+        "clean_pick_ready": "Selected \u201c{0}\u201d \u2014 click Preview to see the cleaning result",
+        "clean_pick_stale": "Book changed \u2014 refreshing the preview\u2026",
         "b_cleaned": "Cleaned items",
         "cleaned_title": "Cleaned items \u00b7 {0}",
         "cleaned_head": "{0} removed item(s) \u00b7 {1} blank line(s) removed "
@@ -780,7 +788,7 @@ TEXTS = {
         "prog_clean": "Cleaning {0}/{1}: {2}",
         "st_clean_done": "Cleaned {0} books · {1} lines removed",
         "log_clean_done": "Batch clean done: {0} books · {1} lines removed",
-        "clean_hint": "  Dry-run on the first selected book: original left (removed parts in red), cleaned right",
+        "clean_hint": "  Dry-run on the book selected above: original left (removed parts in red), cleaned right",
         "col_pre": "Original", "col_post": "Cleaned",
         "cmp_var": "{0} lines removed, {1} → {2} chars",
         "cmp_var_cut": "{0} lines removed, {3} more only had a trailing URL trimmed, {1} → {2} chars",
@@ -3440,6 +3448,12 @@ class App:
         self.sum_var = tk.BooleanVar(value=bool(self.cfg.get("summary", True)))
         self.status_var = tk.StringVar(value=self.S["st_ready"])
         self.prog_var = tk.DoubleVar(value=0)
+        # 批量清洗页的「预览书籍」：只列①书库里勾选的书，切换后刷新清洗预览。
+        # 变量建在这里而不是 _build_clean 里：切换语言会重建界面，选中项要留住。
+        self.clean_pick_text = tk.StringVar()
+        self._clean_view_path = None   # 左右栏当前展示的是哪本书
+        self._clean_has_preview = False  # 用户是否已经预览过（切换书籍才自动刷新）
+        self._clean_refresh_pending = False  # 忙时切了书，等当前任务收尾再刷
 
         root.title(self.S["w_title"] % (APP_CN, APP_EN, APP_VER))
         root.geometry("%dx%d" % (px(1080), px(760)))
@@ -3898,10 +3912,16 @@ class App:
         bar.pack(fill="x")
         btnrow = ttk.Frame(bar)
         btnrow.pack(fill="x")
+        # 「预览书籍」放在「预览效果」左边：只列①书库勾选的书，切换后预览跟着换
+        ttk.Label(btnrow, text=S["lab_clean_pick"]).pack(side="left")
+        self.cb_clean = ttk.Combobox(btnrow, textvariable=self.clean_pick_text,
+                                     state="readonly", width=24)
+        self.cb_clean.pack(side="left", padx=px(4))
+        self.cb_clean.bind("<<ComboboxSelected>>", self._on_clean_pick)
         self.btn_preview = ttk.Button(btnrow, text=S["b_preview"],
                                       style="Accent.TButton",
                                       command=self.preview_clean)
-        self.btn_preview.pack(side="left")
+        self.btn_preview.pack(side="left", padx=(px(6), 0))
         # 「已清洗内容」：不点导出也能逐条核对这本书被删掉/挖掉了什么
         self.btn_cleaned = ttk.Button(btnrow, text=S["b_cleaned"], style="Soft.TButton",
                                       command=self.show_cleaned_items)
@@ -3911,11 +3931,11 @@ class App:
                                           command=self.start_clean)
         self.btn_clean_apply.pack(side="left", padx=(px(6), 0))
         self.cmp_var = tk.StringVar(value="")
-        # 预览统计可能很长（删除行数、合并断行、插图链接…），同样按可用宽度折行；
-        # 折行后必须左对齐，右对齐会让第二行起每行都顶着右边，看起来像排版错乱
-        cmp_lab = ttk.Label(btnrow, textvariable=self.cmp_var, foreground="#2E7D32",
+        # 清洗详情单独占按钮下面一行：按钮行现在还有「预览书籍」下拉框，
+        # 再挤在右边已经放不下；按可用宽度折行，始终左对齐。
+        cmp_lab = ttk.Label(bar, textvariable=self.cmp_var, foreground="#2E7D32",
                             justify="left", anchor="w")
-        cmp_lab.pack(side="left", fill="x", expand=True, padx=(px(8), 0))
+        cmp_lab.pack(fill="x", pady=(px(4), 0))
         cmp_lab.bind("<Configure>", _wrap_label)
         # 提示文字单独占一行，并按可用宽度自动换行：跟按钮挤在同一行时，
         # 窗口一窄就被切掉，用户得拉宽窗口才看得到后半句。
@@ -3929,6 +3949,7 @@ class App:
         self.txt_after = self._mk_text(box, S["col_post"])
         # 预览时被清洗掉的内容标红：整行删除的整行标红，行内挖掉的只标那一段
         self.txt_before.tag_configure("del", foreground=RED)
+        self._fill_clean_pick()
 
     def _mk_text(self, parent, title):
         """「清洗前 / 清洗后」两栏共用的正文框。
@@ -4579,6 +4600,7 @@ class App:
         self.status_var.set(self.S["st_ready"])
         self.reload_rows()  # books 数据在内存，整表重灌（含勾选状态）
         self._fill_chap_pick()  # 重建后重填「试分书籍」下拉
+        self._fill_clean_pick()  # 重建后重填「预览书籍」下拉
         try:
             self.nb.select(cur_tab)
         except Exception:
@@ -4703,6 +4725,9 @@ class App:
             s += self.S["lib_info_dup"].format(d)
         self.info_var.set(s)
         self._refresh_cover_btn()  # 勾选变了，封面按钮上的「已设置 N 本」跟着变
+        # 批量清洗页的「预览书籍」跟着①书库的勾选走（界面还没建好时跳过）
+        if hasattr(self, "cb_clean"):
+            self._fill_clean_pick()
 
     def chap_cell(self, b):
         """书库「章节」列的显示值：未试分显示 -，试分后显示已切出的章数。
@@ -4742,6 +4767,8 @@ class App:
                 "✓" if b["sel"] else "", b["title"], b["author"],
                 fmt_count(b["chars"], self.lang), b["enc"], self.chap_cell(b),
                 jzcore.human_size(b["size"]), b.get("rel", os.path.basename(b["path"]))))
+        if hasattr(self, "cb_clean"):
+            self._fill_clean_pick()  # 书名/勾选/书单变了，清洗页下拉跟着对齐
 
     def dup_count(self):
         c = Counter(b["md5"] for b in self.books)
@@ -5128,8 +5155,18 @@ class App:
         elif kind == "prev":
             # 清洗预览（可能走了插图校验的子线程）：结果已在后台算好，这里只填框
             _s, got = payload
+            cur = self._clean_book_by_name(self.clean_pick_text.get())
             if got is not None:
-                self._fill_preview(*got)
+                if cur is None:
+                    self._show_clean_empty()
+                elif got[0].get("path") == cur.get("path"):
+                    # 结果就是当前选中的书（中途切走又切回来也算）：直接收下
+                    self._clean_refresh_pending = False
+                    self._fill_preview(*got)
+                else:
+                    # 跑的时候用户切了书：旧结果丢掉，末尾按当前选择重刷
+                    self._clean_refresh_pending = True
+                    self._clear_clean_preview(S["clean_pick_stale"])
             self.status_var.set(S["st_ready"])
         elif kind == "clean":
             _s, ok, rm_sum, cancelled = payload
@@ -5156,6 +5193,13 @@ class App:
         if pend is not None:
             self._pending_chap_jump = None
             self._chap_jump_to(pend)
+        # 「预览书籍」在忙时被切换：当前任务收尾后按新选择补一次预览
+        if getattr(self, "_clean_refresh_pending", False):
+            if not self._clean_book_by_name(self.clean_pick_text.get()):
+                self._clean_refresh_pending = False
+            elif not self.busy:
+                self._clean_refresh_pending = False
+                self.preview_clean()
 
     # ------------------------------------------------------------ 预览
     def first_selected(self):
@@ -5163,6 +5207,99 @@ class App:
             if b["sel"]:
                 return b
         return None
+
+    def selected_books(self):
+        """①书库当前勾选的全部书，按入库顺序。"""
+        return [b for b in self.books if b.get("sel")]
+
+    def _book_label(self, b):
+        return b.get("title") or os.path.splitext(b.get("name") or "")[0]
+
+    def _clean_book_by_name(self, name):
+        for b in self.selected_books():
+            if self._book_label(b) == name:
+                return b
+        return None
+
+    def _fill_clean_pick(self):
+        """同步批量清洗页的「预览书籍」下拉：只列①书库勾选的书。"""
+        cb = getattr(self, "cb_clean", None)
+        if cb is None:
+            return
+        pool = self.selected_books()
+        names = [self._book_label(b) for b in pool]
+        try:
+            cb["values"] = names
+            cb.configure(state="readonly" if names else "disabled")
+        except tk.TclError:
+            return
+        cur = self.clean_pick_text.get()
+        if cur not in names:
+            cur = names[0] if names else ""
+        self.clean_pick_text.set(cur)
+        if not names:
+            self._clean_refresh_pending = False
+            self._show_clean_empty()
+            return
+        # 下拉框已经有书了，底部统计行不能还挂着「无已选书籍」：
+        # 空状态是早先没勾书时写进去的，勾上/切回本页都得跟着改掉。
+        if getattr(self, "_clean_view_path", None) is None and hasattr(self, "cmp_var"):
+            old = self.cmp_var.get()
+            if old in ("", self.S["clean_pick_empty"]):
+                b = self._clean_book_by_name(cur)
+                if b is not None:
+                    self.cmp_var.set(
+                        self.S["clean_pick_ready"].format(self._book_label(b)))
+        # 勾选变化导致当前预览的书不在了：旧结果作废，别让左右栏和下拉框对不上
+        want = self._clean_book_by_name(cur)
+        if self._clean_view_path is not None and (
+                want is None or want.get("path") != self._clean_view_path):
+            self._clear_clean_preview(self.S["clean_pick_stale"])
+
+    def picked_clean_book(self):
+        """批量清洗页的预览目标 = 下拉所选；无有效值时回退勾选首本。"""
+        self._fill_clean_pick()
+        return (self._clean_book_by_name(self.clean_pick_text.get())
+                or self.first_selected())
+
+    def _on_clean_pick(self, _e=None):
+        """切换「预览书籍」：已经预览过就按新书重跑，避免看到的还是上一本。"""
+        b = self._clean_book_by_name(self.clean_pick_text.get())
+        if not b:
+            self._clean_refresh_pending = False
+            self._show_clean_empty()
+            return
+        if not self._clean_has_preview:
+            # 还没点过「预览效果」：先只是一句提示，选书本身不触发读盘/联网
+            self._clear_clean_preview(
+                self.S["clean_pick_ready"].format(self._book_label(b)))
+            return
+        if self.busy:
+            # 当前任务（预览/清洗/导出）还没收尾：记下待刷新，on_done 再跑
+            self._clean_refresh_pending = True
+            self._clear_clean_preview(self.S["clean_pick_stale"])
+            return
+        self.preview_clean()
+
+    def _clear_clean_preview(self, msg=""):
+        """清空左右栏与当前预览标记；msg 非空时同步到底部统计行。"""
+        self._clean_view_path = None
+        for t in (getattr(self, "txt_before", None),
+                  getattr(self, "txt_after", None)):
+            if t is None:
+                continue
+            try:
+                t.configure(state="normal")
+                t.delete("1.0", "end")
+                t.configure(state="disabled")
+            except tk.TclError:
+                pass
+        if msg and hasattr(self, "cmp_var"):
+            self.cmp_var.set(msg)
+
+    def _show_clean_empty(self):
+        """没有勾选书籍时的空状态：下拉框禁用、左右栏清空、给出下一步提示。"""
+        self._clear_clean_preview(self.S["clean_pick_empty"])
 
     def active_rules(self):
         return [i for i, v in self.rule_vars.items() if v.get()]
@@ -5391,13 +5528,13 @@ class App:
         preview_clean_worker（协程，联网按 jzcore.IMG_CONCURRENCY 并发）；
         填框回主线程做（队列见 poll / on_done）。
         """
-        S = self.S
-        b = self.first_selected()
+        b = self.picked_clean_book()
         if not b:
-            messagebox.showinfo(S["d_no_sel"], S["d_no_sel_msg"])
+            self._show_clean_empty()   # 无勾选书籍：清空左右栏并给空状态提示
             return
         if self.busy:
             return
+        self._clean_refresh_pending = False
         self.set_busy(True)
         self.cancel = False
         self.run_bg(self.preview_clean_worker(
@@ -5497,6 +5634,9 @@ class App:
             if "unwrap" not in rules and scan["blocks"]:
                 msg += S["cmp_hint_wrap"].format(scan["blocks"])
         self.cmp_var.set(msg)
+        # 记住左右栏现在展示的是哪本：切换「预览书籍」时据此判断要不要刷新
+        self._clean_view_path = b.get("path")
+        self._clean_has_preview = True
         self.log("《%s》规则 %d 条，删除 %d 行，只裁行尾 %d 行，简繁重复 %d 行，重复标题 %d 行，合并断行 %d 处"
                  % (b["title"], len(rules), removed, cut, dup, dupch, merged))
 
@@ -5557,9 +5697,9 @@ class App:
         既防止重复点出一堆任务，也让人看得见「这一下点到了」。
         """
         S = self.S
-        b = self.first_selected()
+        b = self.picked_clean_book()
         if not b:
-            messagebox.showinfo(S["d_no_sel"], S["d_no_sel_msg"])
+            self._show_clean_empty()
             return
         if getattr(self, "_cleaned_busy", False):
             return          # 上一轮还在算（按钮已置灰，这里兜住快捷键/连点）
@@ -5962,6 +6102,8 @@ class App:
         if idx == 2:
             self._fill_chap_pick()
             self.sync_book_re()  # 「本书规则」输入框对齐到下拉选中的那本书
+        elif idx == 1:
+            self._fill_clean_pick()  # 回到清洗页：下拉对齐①书库当前勾选
         elif idx == 0:
             self.refresh_chap_col()
 
