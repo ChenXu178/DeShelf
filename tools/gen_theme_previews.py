@@ -8,8 +8,13 @@ xhtml 的 h2 / p / div.pic 结构一致）+ html2image 无头浏览器截图。
 主程序打开「选择版面主题」时直接读这些 png，不必逐张起浏览器；所以
 改完 CSS 重跑一次本脚本即可（--missing 只补缺图与过期图）。
 
-尺寸默认 540x880（高分屏下也清楚）：主程序按主题窗口的大小等比缩放这些图，
-尺寸给得大一些，窗口拉大时才不糊。
+尺寸与 PPI 默认取 jzcore.THEME_PREVIEW_SIZE / THEME_PREVIEW_PPI：主程序按主题窗口
+的大小等比缩放这些图，尺寸给得大一些，窗口拉大时才不糊。PPI 与主题窗口里那个
+PPI 输入框同义（设备像素比 = PPI / 96），想让缩略图与左侧大图的排版比例一致，
+两边的 PPI 就要填同一个数。
+
+注意：--missing 只看「图比 CSS 旧」，换 --size / --ppi 后要整批重渲
+（不加 --missing 即可）。
 
 截图落地后统一重编码成 256 色调色板 PNG（见 shrink_png）：文字版面的截图
 颜色本来就少，调色板 + 抖动能把 70 KB 压到 25 KB 上下，肉眼几乎无损；
@@ -21,6 +26,7 @@ xhtml 的 h2 / p / div.pic 结构一致）+ html2image 无头浏览器截图。
     python tools/gen_theme_previews.py --recompress  # 只重压已有图（不起浏览器）
     python tools/gen_theme_previews.py 01-minimal 05-grid 10-ink
     python tools/gen_theme_previews.py --size 480x782
+    python tools/gen_theme_previews.py --size 824x1648 --ppi 300
 """
 import argparse
 import os
@@ -75,6 +81,17 @@ def parse_size(s):
         raise argparse.ArgumentTypeError("尺寸要写成 宽x高，例如 224x306")
 
 
+def parse_ppi(s):
+    """PPI 只收数字（可带小数）；区间留给 main 统一夹取并提示。"""
+    try:
+        val = float(s)
+    except Exception:
+        raise argparse.ArgumentTypeError("PPI 要写成数字，例如 300")
+    if val <= 0:
+        raise argparse.ArgumentTypeError("PPI 必须大于 0")
+    return val
+
+
 def pick(themes, wanted):
     """按「文件名 / 去掉扩展名」挑主题；写错名字要能看见。"""
     if not wanted:
@@ -97,6 +114,10 @@ def main(argv=None):
     ap.add_argument("--size", type=parse_size, default=jzcore.THEME_PREVIEW_SIZE,
                     help="预览图尺寸，默认 %dx%d"
                          % jzcore.THEME_PREVIEW_SIZE)
+    ap.add_argument("--ppi", type=parse_ppi, default=None,
+                    help="渲染 PPI（设备像素比 = PPI/%d），默认 %g；"
+                         "与主程序预览框的 PPI 输入框同义"
+                         % (jzcore.CSS_DPI, jzcore.THEME_PREVIEW_PPI))
     ap.add_argument("--missing", action="store_true",
                     help="只补缺失的、以及比 CSS 旧的图")
     ap.add_argument("--recompress", action="store_true",
@@ -107,6 +128,13 @@ def main(argv=None):
     if not themes:
         print("没有找到主题：%s 下没有 .css 文件。" % jzcore.styles_dir())
         return 1
+
+    # PPI 与主程序预览框同一套夹取：给得离谱时按有效值渲染并说明
+    want_ppi = jzcore.THEME_PREVIEW_PPI if args.ppi is None else args.ppi
+    ppi = jzcore.clamp_ppi(want_ppi)
+    if abs(ppi - float(want_ppi)) > 1e-6:
+        print("PPI %g 超出可用区间 %d~%d，按 %g 处理。"
+              % (want_ppi, jzcore.THEME_PPI_MIN, jzcore.THEME_PPI_MAX, ppi))
 
     targets, miss = pick(themes, args.names)
     for w in miss:
@@ -153,8 +181,10 @@ def main(argv=None):
         return 0
 
     w, h = args.size
+    dip, dpr = jzcore.theme_viewport((w, h), ppi)
     print("主题目录：%s" % jzcore.styles_dir())
-    print("预览尺寸：%dx%d，共 %d 套待生成" % (w, h, len(todo)))
+    print("预览尺寸：%dx%d，PPI %g（视口 %dx%d，像素比 %.4g），共 %d 套待生成"
+          % (w, h, ppi, dip[0], dip[1], dpr, len(todo)))
     renderer = None
     fails = 0
     t_all = time.time()
@@ -163,7 +193,8 @@ def main(argv=None):
         t0 = time.time()
         try:
             renderer = renderer or jzcore.make_renderer(os.path.dirname(out))
-            jzcore.render_theme_thumb(t, size=(w, h), renderer=renderer)
+            jzcore.render_theme_thumb(t, size=(w, h), renderer=renderer,
+                                      ppi=ppi)
         except jzcore.NoBrowser:
             print("找不到可用的浏览器，没法渲染预览图。")
             print("请先安装 Chrome / Edge 等 Chromium 内核浏览器；"
