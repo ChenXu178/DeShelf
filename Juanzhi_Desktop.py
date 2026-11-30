@@ -439,6 +439,12 @@ TEXTS = {
         "cleaned_copy_all": "复制全部",
         "cleaned_copy_none": "未选择内容",
         "cleaned_copied": "已复制 {0} 条",
+        "cleaned_menu_exclude": "排除清洗",
+        "cleaned_excl_ok": "已排除第 {0} 行（共 {1} 条），后续清洗会跳过它",
+        "cleaned_excl_bad": "这一行没有可用的原文行号，无法排除",
+        "cleaned_excl_exist": "第 {0} 行已经在排除列表里了，后续清洗会跳过它",
+        "cleaned_excl_clear": "取消排除清洗",
+        "cleaned_excl_cleared": "已取消全部排除（{0} 行），关闭窗口后预览按新结果重算",
         "b_clean_apply": "应用到所选书籍",
         "d_rule_none": "未选择清洗规则", "d_rule_none_msg": "请至少勾选一条清洗规则后再应用。",
         "prog_clean": "清洗 {0}/{1}：《{2}》",
@@ -783,6 +789,13 @@ TEXTS = {
         "cleaned_copy_all": "Copy all",
         "cleaned_copy_none": "Nothing selected",
         "cleaned_copied": "{0} item(s) copied",
+        "cleaned_menu_exclude": "Exclude from cleaning",
+        "cleaned_excl_ok": "Line {0} excluded ({1} row(s)); future cleans will skip it",
+        "cleaned_excl_bad": "This row has no source line number to exclude",
+        "cleaned_excl_exist": "Line {0} is already excluded; future cleans skip it",
+        "cleaned_excl_clear": "Clear exclusions",
+        "cleaned_excl_cleared": "All {0} exclusion(s) cleared; "
+                                "the preview re-runs when this window closes",
         "b_clean_apply": "Apply to selected books",
         "d_rule_none": "No cleaning rule", "d_rule_none_msg": "Tick at least one cleaning rule first.",
         "prog_clean": "Cleaning {0}/{1}: {2}",
@@ -4708,6 +4721,13 @@ class App:
     def add_book(self, info):
         idx = len(self.books)
         info.setdefault("chapters", -1)  # 章数字段：-1 = 尚未试分
+        # 重新扫描会重建书目：把之前记下的「排除清洗」按源文件接回来，
+        # 不然用户辛苦排除的行一扫就全没了（记录见 exclude_clean_line）
+        keep = getattr(self, "_keep_skip", None)
+        if keep and not info.get("clean_skip"):
+            old = keep.get(os.path.normcase(info.get("path") or ""))
+            if old:
+                info["clean_skip"] = list(old)
         self.books.append(info)
         rel = info.get("rel", os.path.basename(info["path"]))
         self.tv.insert("", "end", iid=str(idx), values=(
@@ -5032,6 +5052,10 @@ class App:
             return
         if not fresh and self.load_index(d):
             return
+        # 扫描会把书目重建成全新的字典：先把「排除清洗」按源文件码一份，
+        # 扫到同一本书时由 add_book 接回去（扫完在 on_done 里清掉）
+        self._keep_skip = {os.path.normcase(b["path"]): b["clean_skip"]
+                           for b in self.books if b.get("clean_skip")}
         self.clear_books()
         self.set_busy(True)
         self.cancel = False
@@ -5132,6 +5156,7 @@ class App:
             self.status_var.set(S["st_scan_done"].format(got, total))
             self.log(S["log_scan_done"].format(got, S["log_stopped"] if self.cancel else ""))
             self.save_index_now(root)  # 与手动增删书同一套写法（含顶层全局规则）
+            self._keep_skip = None     # 扫描收尾：临时留的排除记录用完即弃
         elif kind == "add":
             # 「添加文件」收尾：book 事件已按队列顺序贴进表格，这里统一落盘 + 报数
             _s, root, added, skipped = payload
@@ -5485,11 +5510,16 @@ class App:
         ttk.Button(bar, text=S["d_cancel"], style="Soft.TButton",
                    command=w.destroy).pack(side="right", padx=px(6))
 
-    def _fill_before(self, text, stats):
+    def _fill_before(self, text, stats, skip=None):
         """左栏原文：被清洗掉的内容标红（与 Web 版预览同一套标记）。
 
         整行被删的整行标红；行内只挖掉一段的（HTML 标签、行尾网址）只标那一段，
         其余正文保持原色，所以「划线的是垃圾、没标的是正文」一眼能分清。
+
+        skip 是「排除清洗」的原文行号（1 基）：这些行按**行号**跳过标红。
+        del / cut / mark 的键都是行文本，同一句广告在书里出现多次时，未排除的
+        那几行会把它塞进删除记录，光比文本会把已经排除的行也标红 —— 用户看到
+        就是「排除了还在标红」。行号是唯一准确的判据，这里以它为准。
         """
         t = self.txt_before
         t.configure(state="normal")
@@ -5497,7 +5527,11 @@ class App:
         dels = stats.get("del") or set()
         cuts = stats.get("cut") or {}
         marks = stats.get("mark") or {}
-        for line in text.splitlines()[:400]:
+        skip = set(skip or ())
+        for i, line in enumerate(text.splitlines()[:400], 1):
+            if i in skip:
+                t.insert("end", line + "\n")     # 已排除清洗：原样显示，不标红
+                continue
             if line in dels:
                 t.insert("end", line + "\n", "del")
                 continue
@@ -5587,7 +5621,8 @@ class App:
             stats = {}
             cleaned, _removed = await jzcore.clean_text_async(
                 text, rules, stats, custom, img_cache=img_cache, want_del=True,
-                protect_lines=_chap_protect(jzcore.manual_records(b.get("chap_add"))))
+                protect_lines=_chap_protect(jzcore.manual_records(b.get("chap_add"))),
+                skip_lines=self.clean_skip_lines(b))
             got = (b, text, cleaned, stats, rules)
         except Exception as e:
             self.q.put(("log", S["log_preview_fail"].format(e)))
@@ -5598,7 +5633,8 @@ class App:
         """把预览结果填进左右两栏（只在主线程调用）。"""
         S = self.S
         removed = int(stats.get("removed") or 0)
-        self._fill_before(text, stats)
+        # 已排除清洗的行原样显示，不跟着别处同名广告一起标红
+        self._fill_before(text, stats, self.clean_skip_lines(b))
         t = self.txt_after
         t.configure(state="normal")
         t.delete("1.0", "end")
@@ -5660,9 +5696,10 @@ class App:
     async def _cleaned_items_async(self, b, rules, ctx=None):
         """协程：读盘 + 按当前规则现洗一遍取明细（几十万字也不压主线程）。
 
-        ctx 非空时顺带留下三样东西：raw（原始正文）、clean（清洗后正文）、
-        src（清洗后第 i 行来自原始文件第几行）。正文预览始终显示原始正文，
-        所以预加载要用 raw + src 把章节起点换回原文；clean 只用于切分。
+        ctx 非空时顺带留下：raw（原始正文）、clean（清洗后正文）、src（清洗后
+        第 i 行来自原始文件第几行）、stats（这次 clean_text 的统计与标红数据）。
+        正文预览始终显示原始正文，所以预加载要用 raw + src 把章节起点换回原文；
+        clean 只用于切分；stats 给左右栏预览用，省掉为看一次结果再洗一遍。
         """
         lang = "en" if self.lang == EN else "zh"
         stats = {}
@@ -5670,12 +5707,16 @@ class App:
         text = await jzcore.load_text_async(b["path"])
         # 手工章节的标题行不许被算成“被清洗掉”：与导出时同样交给 protect_lines
         cleaned, _removed = await jzcore.clean_text_async(
-            text, rules, stats, self.custom_rules, want_trace=True,
-            protect_lines=_chap_protect(adds), want_src=ctx is not None)
+            text, rules, stats, self.custom_rules, want_trace=True, want_del=True,
+            protect_lines=_chap_protect(adds), want_src=ctx is not None,
+            skip_lines=self.clean_skip_lines(b))
         if ctx is not None:
             ctx["raw"] = text
             ctx["clean"] = cleaned
             ctx["src"] = list(stats.get("src") or [])
+            # 同一份 stats 也够填左右栏预览（标红要 del/cut/mark）：
+            # 明细算完顺手把预览刷出来，不必为看一次结果再读盘洗一遍
+            ctx["stats"] = stats
         # 表格里的「原文行号」优先用 trace 的 orig（原始文件行号）；
         # 没有 want_src 的旧入口退回 line，保持脚本/测试兼容。
         rows = [((e.get("orig") or e.get("line")), jzcore.trace_reason(e, lang),
@@ -5684,17 +5725,92 @@ class App:
         title = b.get("title") or os.path.splitext(b.get("name") or "")[0]
         return title, rows, int(stats.get("blank") or 0)
 
+    def clean_skip_lines(self, b):
+        """这本书被手动排除的行号（原文行号，1 基）：清洗时原样跳过。
+
+        记录存在书籍字典的 clean_skip，随索引写进 .deshelf_index.json；读进来的
+        脏数据由 jzcore.clean_skip_lines 规整（去重、丢坏值），这里拿来就能用。
+        """
+        return jzcore.clean_skip_lines(b.get("clean_skip"))
+
+    # 与「排除清洗」绑在一起的运行期缓存：清洗快照、切分缓存。
+    # clean_skip 一变，它们全都对不上新结果，必须整批作废。
+    _CLEAN_SNAP_KEYS = ("_clean", "_clean_src", "_clean_trace", "_clean_blank",
+                        "_clean_before")
+
+    def _drop_clean_snapshot(self, b):
+        """排除记录变了：作废旧清洗快照与切分缓存（下次用会重新算）。"""
+        for k in self._CLEAN_SNAP_KEYS:
+            b.pop(k, None)
+        self._chap_cache = None
+
+    def exclude_clean_line(self, b, line):
+        """把一行加进「排除清洗」并立刻落盘，返回是否新增。
+
+        清洗快照（_clean / _clean_trace / _clean_src）与切分缓存都是按旧规则算的，
+        排除之后一律作废：不然后续导出、分章还在用「含这行结果」的旧快照，
+        刚排除的行就又冒出来了。行号无效或已经在列表里时什么都不改。
+        """
+        try:
+            n = int(line)
+        except (TypeError, ValueError):
+            return False
+        if n <= 0:
+            return False
+        cur = self.clean_skip_lines(b)
+        if n in cur:
+            return False
+        b["clean_skip"] = sorted(cur + [n])
+        self._drop_clean_snapshot(b)
+        self._save_books_index()         # 立刻落盘：重开程序仍然排除
+        return True
+
+    def _clean_refresh_after_skip(self, b):
+        """「已清洗内容」里改过排除记录后，关窗时按新记录重跑一次预览。
+
+        排除/取消排除都会改变清洗结果：左右栏要是还挂着旧结果，用户会以为改动
+        没生效。只有这本书仍是「预览书籍」当前选中的那本才重跑（别的书的结果
+        跟这次改动无关）；当前正忙就记 pending，由 on_done 收尾后补跑。
+        """
+        cur = self._clean_book_by_name(self.clean_pick_text.get())
+        if cur is None or cur.get("path") != b.get("path"):
+            return
+        if self.busy:
+            self._clean_refresh_pending = True
+            self._clear_clean_preview(self.S["clean_pick_stale"])
+            return
+        self.preview_clean()
+
+    def clear_clean_skip(self, b):
+        """清空这本书的全部「排除清洗」记录并立刻落盘，返回是否有变化。
+
+        恢复成「一行都不排除」：快照/切分缓存同样作废，后续清洗会重新按规则
+        处理这些行（与从未排除过完全一致）。没有记录时什么都不做。
+        """
+        if not self.clean_skip_lines(b):
+            b.pop("clean_skip", None)    # 只剩脏数据：顺手清掉，别写回索引
+            return False
+        b.pop("clean_skip", None)
+        self._drop_clean_snapshot(b)
+        self._save_books_index()
+        return True
+
     def show_cleaned_items(self):
         """弹窗用列表列出当前书被清洗掉的内容：行号 / 匹配规则 / 文本内容。
 
         数据与「生成清洗内容汇总」同源（见 cleaned_items），空行与空格不进
         列表、只在抬头统计。Treeview 一列放不下长内容，所以列表下方跟着选中
         行显示完整文本；底部可复制选中行或整份列表（制表符分隔，可直接粘进
-        表格软件）。
+        表格软件）。右键某行可「排除清洗」：这行不再当垃圾清掉，行号记进
+        .deshelf_index.json（书条目的 clean_skip），后续每次清洗都跳过它。
 
         读盘 + 清洗先丢后台协程，算完回主线程开窗：点按钮立刻有反应，
         大书也不会让整个窗口假死。等待期间按钮置灰（见 set_cleaned_busy），
         既防止重复点出一堆任务，也让人看得见「这一下点到了」。
+
+        开窗之前先把预览左右栏按同一次结果刷一遍（见 _sync_clean_view）：
+        首次打开时两栏还是空的，光是弹一堆「被删了什么」的明细，用户关掉
+        窗口仍然看不到清洗前后的对比，等于白算一遍。
         """
         S = self.S
         b = self.picked_clean_book()
@@ -5765,10 +5881,41 @@ class App:
         if ctx.get("full") and ctx.get("starts"):
             self._chap_cache_put(b, ctx["custom"], ctx["full"], ctx["starts"],
                                  ctx["text"])
+        # 先刷左右栏、再开弹窗：明细和预览是同一次清洗的两个视图，首次打开
+        # （左右栏还空着）时先让预览到位，关掉弹窗就能看见结果，不用再点一次
+        # 「预览效果」。填框用的就是上面这份 ctx，不再读盘/清洗。
+        self._sync_clean_view(b, ctx)
         self._open_cleaned_items(b, title, rows, blank)
 
+    def _sync_clean_view(self, b, ctx):
+        """把「已清洗内容」这次算出的结果顺手填进预览左右栏。
+
+        只在两个条件都满足时填：①「预览书籍」仍指着这本书（用户中途切走就
+        不抢他的选择）；②当前没有别的预览/清洗任务在跑（否则会把人家即将
+        回填的结果顶掉）。两栏的标红/统计与预览效果完全同一套（_fill_preview），
+        所以对话框里的明细和窗外看到的结果永远对得上。
+        """
+        stats = ctx.get("stats")
+        text = ctx.get("raw")
+        cleaned = ctx.get("clean")
+        if not stats or text is None or cleaned is None:
+            return
+        cur = self._clean_book_by_name(self.clean_pick_text.get())
+        if cur is None or cur.get("path") != b.get("path"):
+            return
+        if self.busy:
+            return
+        self._fill_preview(b, text, cleaned, stats, self.active_rules())
+
     def _open_cleaned_items(self, b, title, rows, blank):
-        """主线程：把明细填进列表弹窗（纯界面，不再读盘/清洗）。"""
+        """主线程：把明细填进列表弹窗（纯界面，不再读盘/清洗）。
+
+        右键「排除清洗」＝告诉后续清洗「这行别删」：行号进 b["clean_skip"] 并
+        立刻落盘，本条（同行的所有条目）从列表移除，抬头统计跟着减；底部的
+        「取消排除清洗」在没有排除记录时置灰，有记录时可一键清空全书排除项。
+        两者都算改过 clean_skip，关窗时按新记录重跑一次预览（见
+        _clean_refresh_after_skip），左右栏不会停在旧结果上。
+        """
         S = self.S
         w = tk.Toplevel(self.root)
         w.title(S["cleaned_title"].format(title))
@@ -5776,7 +5923,8 @@ class App:
         w.transient(self.root)
         _center_win(w, 820, 560)
 
-        head = ttk.Label(w, text=S["cleaned_head"].format(len(rows), blank),
+        head_var = tk.StringVar(value=S["cleaned_head"].format(len(rows), blank))
+        head = ttk.Label(w, textvariable=head_var,
                          foreground=MUTED, font=FONT_S, justify="left", anchor="w")
         head.pack(fill="x", padx=px(12), pady=(px(10), px(4)))
         head.bind("<Configure>", _wrap_label)
@@ -5784,14 +5932,19 @@ class App:
         # 底部按钮、选中行全文先占底边：中间列表 expand=True，后 pack 的控件会被挤成 0 高
         hint = tk.StringVar(value="")
         detail = tk.StringVar(value=S["cleaned_detail_none"])
+        changed = [False]     # 弹窗里改过 clean_skip：关窗时要按新结果重跑预览
         bar = ttk.Frame(w)
         bar.pack(side="bottom", fill="x", padx=px(12), pady=px(8))
-        ttk.Button(bar, text=S["d_close"], style="Soft.TButton",
-                   command=w.destroy).pack(side="right")
+        btn_close = ttk.Button(bar, text=S["d_close"], style="Soft.TButton")
+        btn_close.pack(side="right")
         ttk.Button(bar, text=S["cleaned_copy_all"], style="Soft.TButton",
                    command=lambda: _copy("all")).pack(side="left")
         ttk.Button(bar, text=S["cleaned_copy_sel"], style="Soft.TButton",
                    command=lambda: _copy("sel")).pack(side="left", padx=(0, px(6)))
+        # 「取消排除清洗」：本书有排除记录才可点（默认置灰），一次清空全部
+        btn_clear = ttk.Button(bar, text=S["cleaned_excl_clear"],
+                               style="Soft.TButton", state="disabled")
+        btn_clear.pack(side="left", padx=(0, px(6)))
         ttk.Label(bar, textvariable=hint, foreground=GREEN, font=FONT_S
                   ).pack(side="left", padx=(px(10), 0))
 
@@ -5869,8 +6022,104 @@ class App:
                                    expect=got[0][2], allow_create=False)
             return "break"
 
+        def _exclude_selected():
+            """右键菜单「排除清洗」：把选中行从列表拿掉，记进索引永久跳过。
+
+            同一原文行可能有多条明细（一行同时命中了网址与自定义规则），
+            这些条目一起移除 —— 后续清洗按行号跳过，留着它们只会跟结果对不上。
+            记录立刻落盘（见 exclude_clean_line），并作废旧清洗快照与切分缓存。
+            """
+            got = _picked()
+            if not got:
+                return
+            try:
+                n = int(got[0][0])
+            except (TypeError, ValueError):
+                hint.set(S["cleaned_excl_bad"])
+                return
+            if n <= 0:
+                hint.set(S["cleaned_excl_bad"])
+                return
+            added = self.exclude_clean_line(b, n)
+
+            def _same_line(v):
+                try:
+                    return int(v) == n
+                except (TypeError, ValueError):
+                    return False
+
+            keep = [r for r in rows if not _same_line(r[0])]
+            gone_n = len(rows) - len(keep)
+            rows[:] = keep                 # 复制全部也按剩下的来
+            for iid in tv.get_children():
+                tv.delete(iid)
+            for ln, rule, txt in rows:
+                tv.insert("", "end", values=("" if ln is None else ln, rule, txt))
+            detail.set(S["cleaned_detail_none"])
+            head_var.set(S["cleaned_head"].format(len(rows), blank))
+            hint.set(S["cleaned_excl_ok"].format(n, gone_n) if added
+                     else S["cleaned_excl_exist"].format(n))
+            if added:
+                changed[0] = True      # 关窗时按新记录重跑预览
+            _sync_clear()              # 有排除记录了，「取消排除清洗」可以点了
+            # 清洗页正在预览这本书：旧结果里还有刚排除的行，先撤下来免得对不上
+            if getattr(self, "_clean_view_path", None) == b.get("path"):
+                self._clear_clean_preview(S["clean_pick_ready"].format(
+                    b.get("title") or os.path.splitext(b.get("name") or "")[0]))
+
+        def _sync_clear():
+            """「取消排除清洗」的可用性：本书确实有排除记录才亮起来。"""
+            try:
+                btn_clear.configure(
+                    state="normal" if self.clean_skip_lines(b) else "disabled")
+            except tk.TclError:
+                pass                    # 窗口已经关了
+
+        def _clear_skip():
+            """一键清空本书的全部排除记录（等价于从来没排除过）。"""
+            n = len(self.clean_skip_lines(b))
+            if not self.clear_clean_skip(b):
+                _sync_clear()
+                return
+            changed[0] = True
+            _sync_clear()
+            detail.set(S["cleaned_detail_none"])
+            hint.set(S["cleaned_excl_cleared"].format(n))
+
+        def _close():
+            """关窗（按钮 / 标题栏 X / Esc）：改过排除记录就先重跑一次预览。"""
+            if changed[0]:
+                self._clean_refresh_after_skip(b)
+            w.destroy()
+
+        menu = tk.Menu(w, tearoff=0)
+        menu.add_command(label=S["cleaned_menu_exclude"],
+                         command=_exclude_selected)
+
+        def _popup(e):
+            """右键：先选中指针下那一行，再弹菜单（菜单只作用于选中行）。"""
+            iid = tv.identify_row(e.y)
+            if not iid:
+                return "break"          # 表头/空白处右键：没有可排除的行
+            tv.selection_set(iid)
+            tv.focus(iid)
+            try:
+                menu.tk_popup(e.x_root, e.y_root)
+            finally:
+                menu.grab_release()
+            return "break"
+
         tv.bind("<<TreeviewSelect>>", _on_sel)
         tv.bind("<Double-1>", _open_preview)
+        tv.bind("<Button-3>", _popup)
+        btn_close.configure(command=_close)
+        btn_clear.configure(command=_clear_skip)
+        w.protocol("WM_DELETE_WINDOW", _close)   # 点标题栏的 X 也算关窗
+        w.bind("<Escape>", lambda _e: _close())
+        _sync_clear()                            # 进来就按已有记录定住灰/亮点
+        self._cleaned_exclude = _exclude_selected  # 测试/调试要触发右键动作
+        self._cleaned_clear = _clear_skip          # 测试/调试要触发「取消排除清洗」
+        self._cleaned_close = _close               # 测试/调试要触发关窗
 
     def start_clean(self):
         """批量清洗：对勾选书籍按当前规则清洗，结果缓存到内存供后续分章/导出复用。"""
@@ -5914,7 +6163,8 @@ class App:
                         text, rules, st, self.custom_rules, want_trace=True,
                         want_src=True,
                         protect_lines=_chap_protect(
-                            jzcore.manual_records(b.get("chap_add"))))
+                            jzcore.manual_records(b.get("chap_add"))),
+                        skip_lines=self.clean_skip_lines(b))
                     b["_clean"] = text  # 清洗快照：分章/导出优先使用（与 Web 版一致）
                     # 清洗快照对应的行号映射：正文预览显示原文时，章节起点与
                     # 手工章节记录都要靠它换回原始文件行。
@@ -6159,7 +6409,8 @@ class App:
                 stats = {}
                 text, _r = await jzcore.clean_text_async(
                     raw, p["rules"], stats, self.custom_rules,
-                    protect_lines=_chap_protect(adds), want_src=True)
+                    protect_lines=_chap_protect(adds), want_src=True,
+                    skip_lines=self.clean_skip_lines(b))
                 src = stats.get("src") or []
             else:
                 text = raw
@@ -6846,7 +7097,8 @@ class App:
                             text, _r = await jzcore.clean_text_async(
                                 raw, rules, st, self.custom_rules,
                                 protect_lines=_chap_protect(adds),
-                                want_src=bool(adds))
+                                want_src=bool(adds),
+                                skip_lines=self.clean_skip_lines(b))
                             src = st.get("src") if adds else None
                         else:
                             text = raw
@@ -7007,7 +7259,8 @@ class App:
                                 text, rules, st, self.custom_rules,
                                 jzcore.verify_cache(prefetch) if prefetch else None,
                                 want_trace=want_sum, want_src=bool(adds),
-                                protect_lines=_chap_protect(adds))
+                                protect_lines=_chap_protect(adds),
+                                skip_lines=self.clean_skip_lines(b))
                             if adds:
                                 src = st.get("src")
                             if want_sum:

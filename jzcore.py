@@ -1716,7 +1716,8 @@ def dedupe_chapter_titles(lines, protect=None, gone_out=None):
 
 
 def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=False,
-               want_trace=False, protect_lines=None, want_src=False):
+               want_trace=False, protect_lines=None, want_src=False,
+               skip_lines=None):
     """按启用的规则清洗文本，返回 (新文本, 删除行数)。
 
     stats 若传入 dict，会写入 trimmed（只裁了行尾广告、正文得以保留的行数）、
@@ -1744,10 +1745,23 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
     protect_lines 是「用户手动创建的章节标题行」的原文文本（已 strip）：这些
     行任何规则都不许删、也不参与断行合并 —— 章节锚点一旦被洗掉，那一章就
     再也定位不回来了。
+    skip_lines 是用户在「已清洗内容」里手动排除的原文行号（1 基，可含字符串）：
+    这些行原样保留、任何规则都不碰（含简繁去重、重复标题、首尾空行），也不
+    参与标点回贴与断行合并。记录随书籍存进 .deshelf_index.json 的 clean_skip，
+    每次清洗都重新读，保证重复清洗的结果稳定一致。
     """
     on = set(enabled or [])
     cust = compile_custom(custom)
     shield = {x.strip() for x in (protect_lines or ()) if (x or "").strip()}
+    # 手动排除的原文行号：索引里可能是字符串/负数/重复项，统一收成 1 基整数集合
+    skip = set()
+    for x in (skip_lines or ()):
+        try:
+            n = int(x)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            skip.add(n)
     # 预览标红用：只有预览会传 want_del，批量清洗不记录，省内存也省时间
     del_lines = set() if want_del else None
     cut_map = {} if want_del else None
@@ -1788,16 +1802,25 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
     if "punct" in on or "unwrap" in on:
         lines = text.splitlines()
         origin = list(range(len(lines)))
+
+        def _keep_now():
+            """不许动的行下标：手工章节标题（按文本）+ 手动排除的行（按原文行号）。"""
+            got = _keep_idx(lines, shield)
+            if skip:
+                got = set(got or ())
+                got |= {i for i, o in enumerate(origin) if (o + 1) in skip}
+            return got or None
+
         if "punct" in on:
             out_origin = []
             lines, glued = fix_line_heads(
-                lines, _keep_idx(lines, shield), origins=origin,
+                lines, _keep_now(), origins=origin,
                 origin_out=out_origin)
             origin = out_origin
         if "unwrap" in on:
             out_origin = []
             lines, merged, wrap_skip = unwrap_paragraphs(
-                lines, UNWRAP_MAX, _keep_idx(lines, shield), origins=origin,
+                lines, UNWRAP_MAX, _keep_now(), origins=origin,
                 origin_out=out_origin)
             origin = out_origin
         text = "\n".join(lines)
@@ -1813,7 +1836,21 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
     # out_src 与 out 一一对应：记每行来自原文的第几行（简繁去重要靠它回找行号）
     raw_lines = text.splitlines()
     out, out_src = [], []
+
+    def _orig_no(i):
+        """合并后第 i 行（1 基）对应的原始文件行号。"""
+        try:
+            return origin[i - 1] + 1 if origin else i
+        except (IndexError, TypeError):
+            return i
+
     for i_raw, raw in enumerate(raw_lines, 1):
+        if skip and _orig_no(i_raw) in skip:
+            # 用户在「已清洗内容」里手动排除的行：原样保留，任何规则都不碰
+            out.append(raw)
+            out_src.append(i_raw)
+            prev_blank = False
+            continue
         if shield and raw.strip() in shield:
             # 用户手动创建的章节标题行：原样保留，任何规则都不碰它。
             # 那一章的起止全靠这一行定位（见 split_chapters_located 的 manual）。
@@ -1968,13 +2005,19 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
             s = "　　" + s
         out.append(s)
         out_src.append(i_raw)
+
+    def _skip_at(k):
+        """out 里第 k 行是不是用户手动排除的那一行（按原文行号认）。"""
+        return bool(skip) and 0 <= k < len(out_src) and _orig_no(out_src[k]) in skip
+
     # 重复章节标题：先收掉标题里连写的章号，再删掉连排的重复标题行。
     # 放在简繁去重之前：先把自己造出来的重复清干净，后面的规则看到的行集合最纯；
     # 又放在逐行规则之后：标题行此时已被 trim / indent 处理过，比较不受空白干扰。
     dupchap_n = dupnum_n = 0
     if "dupchap" in on and out:
         for k, s in enumerate(out):
-            if not s or s.strip() in shield or not is_chapter_title_line(s):
+            if (not s or s.strip() in shield or _skip_at(k)
+                    or not is_chapter_title_line(s)):
                 continue
             fixed, gone_nos = dedupe_chap_numbers(s)
             if not gone_nos:
@@ -1985,6 +2028,12 @@ def clean_text(text, enabled, stats=None, custom=None, img_cache=None, want_del=
                     _note("dupnum", g, out_src[k], "dupchap")
             out[k] = fixed
         kept, gone = dedupe_chapter_titles(out, shield)
+        if gone and skip:
+            # 手动排除的行哪怕跟上一行标题一模一样也不许删
+            safe = {k for k in gone if _skip_at(k)}
+            if safe:
+                gone -= safe
+                kept = [s for k, s in enumerate(out) if k not in gone]
         if gone:
             dupchap_n = len(gone)
             removed += dupchap_n
@@ -2731,6 +2780,26 @@ def manual_records(entries):
                     "text": (e.get("text") or "").strip(), "rows": max(0, rows)})
     out.sort(key=lambda r: r["line"])
     return out
+
+
+def clean_skip_lines(entries):
+    """把「排除清洗」的行号记录规整成升序的 1 基整数列表。
+
+    索引是纯文本，可能被手改、也可能是旧版本写的：字符串、负数、重复项、
+    别的东西一律只留正整数并去重升序，坏数据直接丢掉，不让它把清洗带崩。
+    没有记录（字段缺失 / 文件不存在）时返回空列表，等于不排除任何行。
+    """
+    got = set()
+    for x in entries or ():
+        if isinstance(x, bool):          # True/False 不是行号，别被 int() 收成 1/0
+            continue
+        try:
+            n = int(x)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            got.add(n)
+    return sorted(got)
 
 
 def _src_row(src, line1):
@@ -5138,14 +5207,30 @@ def index_path(root):
 
 
 def load_index(root):
+    """读目录下的索引缓存；文件不存在/内容坏了就当没有（返回 {}）。
+
+    顺手把每本书的「排除清洗」行号（clean_skip）收拾干净：索引可能被手改，
+    也可能留着旧版本的脏记录，这里统一去重、丢坏值，读进来的书立刻可用。
+    """
     p = index_path(root)
     if not os.path.exists(p):
         return {}
     try:
         with open(p, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
     except (ValueError, OSError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+    for b in data.get("books") or ():
+        if not isinstance(b, dict) or "clean_skip" not in b:
+            continue
+        skip = clean_skip_lines(b.get("clean_skip"))
+        if skip:
+            b["clean_skip"] = skip
+        else:
+            b.pop("clean_skip", None)
+    return data
 
 
 def save_index(root, data):
