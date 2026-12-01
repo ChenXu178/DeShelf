@@ -38,7 +38,7 @@ def _keep_binary(entry):
 
 
 a = Analysis(
-    ['Juanzhi_Desktop.py'],
+    ['main.py'],
     pathex=[],
     binaries=[],
     # 版面主题是纯数据：打包进 EXE；用户也可在 EXE 同级放 styles 覆盖

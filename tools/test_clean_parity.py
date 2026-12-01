@@ -6,16 +6,22 @@
 
 用法（在 Juanzhi/ 下）：
     python tools/test_clean_parity.py
+
+依赖模块（拆分后）
+    core.cleaning.rules / para / dedupe / ads / pipeline   与网页版逐条对齐
+    core.titles / core.chapters.numbering       章节模板与序号解析
+    core.cleaning.dedupe 的繁简阈值            与 web/DeShelf.html 同值
 """
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import jzcore  # noqa: E402
+import core  # noqa: E402
 
 RULES = ["url", "site", "nav", "trim", "blank2"]
 
@@ -63,7 +69,7 @@ EXPECT = [
 
 def run_python(text, rules=None, custom=None):
     st = {}
-    out, removed = jzcore.clean_text(text, rules or RULES, st, custom,
+    out, removed = core.clean_text(text, rules or RULES, st, custom,
                                      want_trace=True, want_del=True)
     return {"text": out, "removed": removed, "trimmed": st.get("trimmed", 0),
             "blank": st.get("blank", 0), "trace": st.get("trace", []),
@@ -199,7 +205,7 @@ SIMPLY = "\n".join([
 
 
 def js_chap_tpl():
-    """取网页版里的 CHAP_TPL（node 求值数组字面量），与 jzcore.CHAP_TPL 比对用。"""
+    """取网页版里的 CHAP_TPL（node 求值数组字面量），与 core.CHAP_TPL 比对用。"""
     js = ('const fs=require("fs");'
           'const h=fs.readFileSync(process.argv[1],"utf8");'
           r'const m=h.match(/const CHAP_TPL=\[([\s\S]*?)\n\];/);'
@@ -216,7 +222,7 @@ def js_chap_tpl():
 def _trad_left(text):
     out = []
     for ln in text.split("\n"):
-        if jzcore._trad_score(ln) >= 2:
+        if core._trad_score(ln) >= 2:
             out.append(ln)
     return out
 
@@ -325,7 +331,7 @@ def main():
         "title": "空本", "author": "", "file": "b.txt", "entries": [],
     }]
     for lang in ("zh", "en"):
-        s_py = jzcore.summary_text(books_py, RULES, lang, when)
+        s_py = core.summary_text(books_py, RULES, lang, when)
         s_web = run_web_summary(books_js, {"rules": RULES, "lang": lang, "when": when})
         chk("%s 汇总逐字相同" % ("中文" if lang == "zh" else "英文"), s_py == s_web,
             diff_at(s_py, s_web))
@@ -337,7 +343,7 @@ def main():
                    "linesBefore": len(small.splitlines()),
                    "linesAfter": len(pyc["text"].splitlines()),
                    "blank": pyc["blank"], "entries": webc["trace"], "note": ""}]
-    s_py = jzcore.summary_text(books_c_py, ["nav"], "zh", when, cust_rules)
+    s_py = core.summary_text(books_c_py, ["nav"], "zh", when, cust_rules)
     s_web = run_web_summary(books_c_js,
                             {"rules": ["nav"], "lang": "zh", "when": when,
                              "custom": cust_rules})
@@ -410,7 +416,7 @@ def main():
         ["第1章 a", "第2章 b", "第3章 c", "番外", "第一章 长生", "第二章 于我"],
         ["第1366章 番外一", "第一章 长生", "第二章 于我", "第1367章 正文"],
     ):
-        pc = jzcore.check_chapters(titles)
+        pc = core.check_chapters(titles)
         wc = run_web_check(titles)
         same = (pc["marks"] == {int(k): v for k, v in wc["marks"].items()}
                 and pc["levels"] == wc["levels"] and pc["tree"] == wc["tree"]
@@ -420,7 +426,7 @@ def main():
             {"py": pc["marks"], "web": wc["marks"]})
 
     print("== 章节正则模板（桌面 / 网页） ==")
-    py_tpl = jzcore.CHAP_TPL
+    py_tpl = core.CHAP_TPL
     js_tpl = js_chap_tpl()
     chk("模板 8 条，两端条数一致", len(py_tpl) == 8 and len(js_tpl) == 8, (len(py_tpl), len(js_tpl)))
     chk("模板正则逐条一致", [t[2] for t in py_tpl] == [t[2] for t in js_tpl],
@@ -428,15 +434,15 @@ def main():
     imps = 0
     for t in py_tpl:
         try:
-            jzcore.re.compile(t[2])
+            re.compile(t[2])
             imps += 1
         except Exception as e:
             print("    正则无效:", t[2], e)
     chk("每条模板都是合法正则", imps == len(py_tpl), imps)
     # 模板必须真能切开东西：拿第一条去切一段小说，应得到 3 章
     demo = "第一章 起风\n正文甲。\n第二章 落雪\n正文乙。\n第三章 归途\n正文丙。"
-    chk("模板 1 能切出 3 章", len(jzcore.split_chapters(demo, py_tpl[0][2])) == 3,
-        len(jzcore.split_chapters(demo, py_tpl[0][2])))
+    chk("模板 1 能切出 3 章", len(core.split_chapters(demo, py_tpl[0][2])) == 3,
+        len(core.split_chapters(demo, py_tpl[0][2])))
 
     print("\n结果: %d 通过, %d 失败" % (ok, fail))
     return 1 if fail else 0
