@@ -14,11 +14,11 @@ if not shutil.which('upx'):
     print('[卷帙] 注意：PATH 里没有 upx.exe，本次构建不做 UPX 压缩，'
           'EXE 会比带 UPX 的构建大 30% 左右。')
 
-# 名字里命中这些就丢掉（只用 JPEG/PNG，不做科学计算）。
+# 名字里命中这些就丢掉（只用 JPEG/PNG/WebP，不做科学计算）。
 # 这里只管二进制和数据文件；纯 Python 模块（PIL.ImageQt 之类）必须写进
 # 下面的 excludes，名字过滤对 PYZ 里的模块不生效。
 # PIL.imagetk 留着：主题缩略图靠它把 Pillow 图直接交给 Tk，保住就省掉
-# 一层 PNG 编解码（丢了也能用，只是慢一点）。
+# 一层中间格式编解码（丢了也能用，只是慢一点）。
 _DROP = ("openblas", "numpy", "scipy", "pandas", "matplotlib", "_avif")
 
 

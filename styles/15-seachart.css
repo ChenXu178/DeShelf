@@ -1,0 +1,98 @@
+@charset "utf-8";
+/*!
+* @theme-name: 海图蓝绿 Sea Chart
+* @theme-version: 1.0
+* @description: 浅海青页底配蓝绿章名，标题用虚线海图框，插图四角带定位标，图注如航海标注，适合游记、探险与自然笔记。
+*/
+
+html {
+  background: #eef7f7;
+}
+
+body {
+  margin: 1.9em 1.5em;
+  color: #1f3d42;
+  line-height: 1.9;
+  text-align: justify;
+  background: #eef7f7;
+}
+
+/* ---- 章节标题 ---- */
+h2 {
+  margin: 2.2em 0 1.8em;
+  padding: 0.7em 0.4em;
+  font-size: 1.1em;
+  text-align: center;
+  letter-spacing: 0.14em;
+  line-height: 1.6;
+  color: #0f5a63;
+  background: #f8fdfd;
+  border: 1px dashed #77acb2;
+}
+
+h2::before,
+h2::after {
+  content: "·";
+  display: inline-block;
+  margin: 0 0.6em;
+  color: #2b7a80;
+}
+
+/* ---- 正文 ---- */
+p {
+  margin: 0 0 0.9em;
+  text-indent: 2em;
+  line-height: 1.9;
+}
+
+/* ---- 插图 ---- */
+div.pic {
+  position: relative;
+  margin: 2em 0;
+  padding: 12px;
+  background: #ffffff;
+  border: 1px solid #8fbcc1;
+  text-align: center;
+}
+
+div.pic::before,
+div.pic::after {
+  content: "";
+  position: absolute;
+  width: 12px;
+  height: 12px;
+}
+
+div.pic::before {
+  top: 4px;
+  left: 4px;
+  border-top: 2px solid #2b7a80;
+  border-left: 2px solid #2b7a80;
+}
+
+div.pic::after {
+  right: 4px;
+  bottom: 4px;
+  border-right: 2px solid #2b7a80;
+  border-bottom: 2px solid #2b7a80;
+}
+
+img.pic {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+div.pic img.pic {
+  display: block;
+  margin: 0 auto;
+}
+
+p.cap {
+  margin: 0.8em 0 0;
+  text-indent: 0;
+  text-align: center;
+  color: #4d7a80;
+  letter-spacing: 0.08em;
+  line-height: 1.6;
+}

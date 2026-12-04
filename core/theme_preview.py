@@ -214,17 +214,20 @@ def render_png(hti, html, out_path, size, ppi=None):
     return path
 
 
-def render_theme_thumb(theme, size=None, renderer=None, ppi=None):
-    """把一套主题渲成同名预览图，返回图片路径。
+def render_theme_thumb(theme, size=None, renderer=None, ppi=None,
+                       raw_path=None):
+    """把一套主题渲成预览图，返回截图路径。
 
     theme 是 list_themes() 的一项；size 默认 THEME_PREVIEW_SIZE；
     renderer 传上一次的实例可省掉重新探测浏览器的开销；
     ppi 与界面上的预览 PPI 同义，省略时取默认值 THEME_PREVIEW_PPI。
+    raw_path 给定时截图写到那里（生成脚本先出 PNG 再转 WebP），否则仍写
+    主题的同名预览图路径。
     """
     w, h = size or THEME_PREVIEW_SIZE
     dip, _dpr = theme_viewport((w, h), ppi)
     css_path = theme["path"]
-    out = theme_thumb_path(css_path)
+    out = raw_path or theme_thumb_path(css_path)
     r = renderer or make_renderer(os.path.dirname(css_path))
     return render_png(r, theme_preview_html(theme["css"], dip[0]), out,
                       (w, h), ppi)

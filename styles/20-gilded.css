@@ -1,0 +1,75 @@
+@charset "utf-8";
+/*!
+* @theme-name: 酒红烫金 Gilded Classics
+* @theme-version: 1.0
+* @description: 深酒红页底配奶油字与烫金双线，章名以长破折号收束，插图入金边深红画框，适合经典名著与庄重收藏版。
+*/
+
+html {
+  background: #3b1f2b;
+}
+
+body {
+  margin: 2em 1.55em;
+  color: #f3e6d2;
+  line-height: 1.92;
+  text-align: justify;
+  background: #3b1f2b;
+}
+
+/* ---- 章节标题 ---- */
+h2 {
+  margin: 2.4em 0 1.9em;
+  padding: 0.8em 0.3em;
+  font-size: 1.2em;
+  text-align: center;
+  letter-spacing: 0.16em;
+  line-height: 1.6;
+  color: #e6c77a;
+  border-top: 1px solid #9b7a4a;
+  border-bottom: 1px solid #9b7a4a;
+}
+
+h2::before,
+h2::after {
+  content: "—";
+  display: inline-block;
+  margin: 0 0.6em;
+  color: #bfa068;
+}
+
+/* ---- 正文 ---- */
+p {
+  margin: 0 0 0.9em;
+  text-indent: 2em;
+  line-height: 1.92;
+}
+
+/* ---- 插图 ---- */
+div.pic {
+  margin: 2em 0;
+  padding: 10px;
+  background: #4a2936;
+  border: 1px solid #bfa068;
+  text-align: center;
+}
+
+img.pic {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+div.pic img.pic {
+  display: block;
+  margin: 0 auto;
+}
+
+p.cap {
+  margin: 0.85em 0 0;
+  text-indent: 0;
+  text-align: center;
+  color: #d8bc8a;
+  letter-spacing: 0.12em;
+  line-height: 1.6;
+}

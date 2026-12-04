@@ -1,0 +1,72 @@
+@charset "utf-8";
+/*!
+* @theme-name: 双色胶印 Riso Print
+* @theme-version: 1.0
+* @description: 米白纸上珊瑚红与青蓝错位套印，标题带轻微重影，插图双色硬投影，图注作青蓝压线，适合设计、艺术与轻快读物。
+*/
+
+html {
+  background: #fffaf2;
+}
+
+body {
+  margin: 1.9em 1.45em;
+  color: #273238;
+  line-height: 1.9;
+  text-align: justify;
+  background: #fffaf2;
+}
+
+/* ---- 章节标题 ---- */
+h2 {
+  margin: 2.2em 0 1.8em;
+  padding: 0 0 0.75em;
+  font-size: 1.3em;
+  font-weight: bold;
+  text-align: left;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+  color: #e6544e;
+  text-shadow: 2px 2px 0 #39b3c4;
+  border-bottom: 4px solid #39b3c4;
+}
+
+/* ---- 正文 ---- */
+p {
+  margin: 0 0 0.9em;
+  text-indent: 2em;
+  line-height: 1.9;
+}
+
+/* ---- 插图 ---- */
+div.pic {
+  margin: 2em 0;
+  padding: 9px;
+  background: #ffffff;
+  border: 2px solid #39b3c4;
+  box-shadow: 5px 5px 0 #e6544e;
+  text-align: center;
+}
+
+img.pic {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+div.pic img.pic {
+  display: block;
+  margin: 0 auto;
+}
+
+p.cap {
+  margin: 0.8em 0 0;
+  padding-top: 0.5em;
+  text-indent: 0;
+  text-align: left;
+  color: #e6544e;
+  font-weight: bold;
+  letter-spacing: 0.06em;
+  line-height: 1.6;
+  border-top: 2px solid #39b3c4;
+}

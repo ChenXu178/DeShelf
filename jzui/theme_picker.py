@@ -179,7 +179,7 @@ def _prune_cache(limit=160):
 class ThemePicker:
     """主题选择窗口：左侧大图预览，右侧网格列出全部主题的缩略图。
 
-    右侧读同名的 .png（tools/gen_theme_previews.py 生成），窗口一开就是成品；
+    右侧读同名的 .webp（tools/gen_theme_previews.py 生成），窗口一开就是成品；
     固定两列、尺寸不写死：窗口拉宽，缩略图跟着变宽，左栏大图按可用空间等比放大。
     左侧大图才在选中时交给后台协程现渲（渲过就缓存），所以点开不假死，
     快速连点也只保留最后一次的结果。
@@ -219,7 +219,7 @@ class ThemePicker:
         self._seq = 0
         self._dead = False
         _prune_cache()
-        self._build(parent)  # 缩略图在这一步直接读 .png，不等渲染
+        self._build(parent)  # 缩略图在这一步直接读 .webp，不等渲染
         # 配置里存的是自定义 CSS：把它也放进列表，方便直接沿用
         if core.is_custom_theme(current):
             t = core.load_theme(current)
@@ -833,7 +833,7 @@ class ThemePicker:
         self._show_preview()
 
     def _fallback_preview(self):
-        """渲染失败时能顶上用的预生成预览图（styles/<主题名>.png），没有就 None。
+        """渲染失败时能顶上用的预生成预览图（styles/<主题名>.webp），没有就 None。
 
         自定义 CSS 没有预生成图，此时返回 None，界面只显示文字提示。
         """

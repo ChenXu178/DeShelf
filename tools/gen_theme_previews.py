@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """把 styles 下的每套主题渲染成同名预览图（主题列表用）。
 
-预览图就是与 CSS 同名的 .png：01-minimal.css -> 01-minimal.png。
+预览图就是与 CSS 同名的 .webp：01-minimal.css -> 01-minimal.webp。
 渲染用的是 core.theme_preview_html 给出的页面（与 write_epub 写进
 xhtml 的 h2 / p / div.pic 结构一致）+ html2image 无头浏览器截图。
 
-主程序打开「选择版面主题」时直接读这些 png，不必逐张起浏览器；所以
+主程序打开「选择版面主题」时直接读这些 webp，不必逐张起浏览器；所以
 改完 CSS 重跑一次本脚本即可（--missing 只补缺图与过期图）。
 
 尺寸与 PPI 默认取 core.THEME_PREVIEW_SIZE / THEME_PREVIEW_PPI：主程序按主题窗口
@@ -16,9 +16,10 @@ PPI 输入框同义（设备像素比 = PPI / 96），想让缩略图与左侧�
 注意：--missing 只看「图比 CSS 旧」，换 --size / --ppi 后要整批重渲
 （不加 --missing 即可）。
 
-截图落地后统一重编码成 256 色调色板 PNG（见 shrink_png）：文字版面的截图
-颜色本来就少，调色板 + 抖动能把 70 KB 压到 25 KB 上下，肉眼几乎无损；
-这些图打包进 EXE 时 PNG 不会再被压缩，所以省下的字节数基本等于 EXE 小多少。
+截图先落成临时 PNG，统一量化成 256 色再编码成有损 WebP（见 shrink_webp）：
+主题预览只是缩略图，颜色和内容都不复杂，用 quality=25 / method=6 就能把
+单张压到约 30 KB，中文细笔画仍清楚；打包进 EXE 时不会再被压缩，省下的
+字节数基本等于 EXE 小多少。旧版同名 PNG 会在 --recompress 时转成 WebP。
 
 用法:
     python tools/gen_theme_previews.py             # 全部重渲
@@ -44,32 +45,46 @@ sys.path.insert(0, ROOT)
 import core                                   # noqa: E402
 
 
-# 预览图是「文字 + 版面」的截图，颜色本来就不多：256 色调色板 + 抖动能把
-# 70 KB 左右的 PNG 压到 25 KB 上下（PSNR ~48 dB，肉眼看不出），而 JPEG 同样
-# 画质要 50 KB 且字形边缘会起彩边，WebP 也要 30 KB。
+# 预览图是「文字 + 版面」的截图，颜色和内容都不复杂：先压到 256 色，再用
+# 有损 WebP quality=25 编码。q20 字边开始发虚、q30 体积又明显上来，25 是
+# 体积/观感的平衡点；method=6 只影响编码速度与压缩率，不改变画质档位。
 _PALETTE_COLORS = 256
+_WEBP_QUALITY = 25
+_WEBP_METHOD = 6
 
 
-def shrink_png(path, colors=_PALETTE_COLORS):
-    """把一张预览图原地重编码成调色板 PNG，返回 (原字节数, 新字节数)。
+def shrink_webp(path, out_path=None):
+    """把预览图量化成 256 色并重编码成有损 WebP，返回 (原字节数, 新字节数)。
 
-    只在确实变小时才覆盖：万一同尺寸的图重编码后反而更大，保留原图不动。
+    out_path 给了就写过去并删掉源文件（临时 PNG / 旧 PNG 迁移用）；没给则
+    原地覆盖，且只在确实变小时才覆盖 —— 万一同尺寸的图重编码后反而更大，
+    保留原图（浏览器直接出的 WebP 已经很小时会走这条分支）。
     """
     from PIL import Image                     # 只有这一处需要 Pillow，延后导入
 
     old = os.path.getsize(path)
     im = Image.open(path)
-    if im.mode not in ("RGB", "L"):
-        im = im.convert("RGB")                # 截图不透明，丢掉 alpha 即可
-    q = im.quantize(colors=colors, method=Image.MEDIANCUT,
-                    dither=Image.FLOYDSTEINBERG)
+    if im.mode == "P":                        # 旧版调色板 PNG：保留它的色表
+        q = im
+    else:
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")            # 截图不透明，丢掉 alpha 即可
+        q = im.quantize(colors=_PALETTE_COLORS, method=Image.MEDIANCUT,
+                        dither=Image.FLOYDSTEINBERG)
 
-    tmp = path + ".tmp"
+    dest = out_path or path
+    tmp = dest + ".tmp"
     try:
-        q.save(tmp, "PNG", optimize=True, compress_level=9)
+        q.save(tmp, "WEBP", quality=_WEBP_QUALITY, method=_WEBP_METHOD)
         new = os.path.getsize(tmp)
-        if new < old:
-            os.replace(tmp, path)
+        if out_path and out_path != path:
+            os.replace(tmp, dest)             # 格式迁移：无论大小都要换成 WebP
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        elif new < old:
+            os.replace(tmp, dest)
         else:
             new = old
     finally:
@@ -114,7 +129,7 @@ def pick(themes, wanted):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="生成主题预览图（与 CSS 同名的 .png）")
+        description="生成主题预览图（与 CSS 同名的 .webp）")
     ap.add_argument("names", nargs="*", help="只生成这几套（文件名可省 .css）")
     ap.add_argument("--size", type=parse_size, default=core.THEME_PREVIEW_SIZE,
                     help="预览图尺寸，默认 %dx%d"
@@ -126,7 +141,7 @@ def main(argv=None):
     ap.add_argument("--missing", action="store_true",
                     help="只补缺失的、以及比 CSS 旧的图")
     ap.add_argument("--recompress", action="store_true",
-                    help="只把已有预览图重压成调色板 PNG，不启动浏览器")
+                    help="只把已有预览图重编码成有损 WebP（quality=25）；旧 PNG 会转成 WebP，不启动浏览器")
     args = ap.parse_args(argv)
 
     themes = core.list_themes()
@@ -151,16 +166,17 @@ def main(argv=None):
     if args.recompress:
         total_old = total_new = done = 0
         for t in targets:
-            png = t.get("preview") or core.theme_thumb_path(t["path"])
-            if not os.path.isfile(png):
-                print("[跳过] 还没有预览图：%s" % os.path.basename(png))
+            webp = core.theme_thumb_path(t["path"])
+            src = t.get("preview") or webp
+            if not os.path.isfile(src):
+                print("[跳过] 还没有预览图：%s" % os.path.basename(webp))
                 continue
-            old, new = shrink_png(png)
+            old, new = shrink_webp(src, None if src == webp else webp)
             total_old += old
             total_new += new
             done += 1
             print("%-22s %6.1f KB -> %6.1f KB%s" % (
-                os.path.basename(png), old / 1024, new / 1024,
+                os.path.basename(webp), old / 1024, new / 1024,
                 "" if new < old else "（未变小，保留原图）"))
         if not done:
             print("没有可重压的图。")
@@ -174,8 +190,8 @@ def main(argv=None):
     todo = []
     fresh = 0
     for t in targets:
-        png = t.get("preview") or core.theme_thumb_path(t["path"])
-        if args.missing and os.path.isfile(png) and not t.get("stale"):
+        thumb = t.get("preview") or core.theme_thumb_path(t["path"])
+        if args.missing and os.path.isfile(thumb) and not t.get("stale"):
             fresh += 1
             continue
         todo.append(t)
@@ -195,11 +211,17 @@ def main(argv=None):
     t_all = time.time()
     for i, t in enumerate(todo, 1):
         out = core.theme_thumb_path(t["path"])
+        raw = out + ".raw.png"
         t0 = time.time()
         try:
             renderer = renderer or core.make_renderer(os.path.dirname(out))
-            core.render_theme_thumb(t, size=(w, h), renderer=renderer,
-                                      ppi=ppi)
+            try:
+                core.render_theme_thumb(t, size=(w, h), renderer=renderer,
+                                        ppi=ppi, raw_path=raw)
+                old, new = shrink_webp(raw, out)
+            finally:
+                if os.path.exists(raw):
+                    os.remove(raw)
         except core.NoBrowser:
             print("找不到可用的浏览器，没法渲染预览图。")
             print("请先安装 Chrome / Edge 等 Chromium 内核浏览器；"
@@ -211,7 +233,6 @@ def main(argv=None):
             fails += 1
             print("[%d/%d] %s 失败：%s" % (i, len(todo), t["id"], e))
             continue
-        old, new = shrink_png(out)
         print("[%d/%d] %s -> %s  (%.1fs, %.1f KB -> %.1f KB)" % (
             i, len(todo), t["id"], os.path.basename(out), time.time() - t0,
             old / 1024, new / 1024))

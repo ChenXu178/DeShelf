@@ -1,0 +1,73 @@
+@charset "utf-8";
+/*!
+* @theme-name: 柠檬印刷 Lemon Press
+* @theme-version: 1.0
+* @description: 亮柠檬黄与纯黑的强对比版面，章名做成黑边黄底牌块，插图硬投影，图注反白成黑条，适合轻松、俏皮的小册子。
+*/
+
+html {
+  background: #fffbe6;
+}
+
+body {
+  margin: 1.85em 1.4em;
+  color: #1d1d16;
+  line-height: 1.84;
+  text-align: left;
+  background: #fffbe6;
+}
+
+/* ---- 章节标题 ---- */
+h2 {
+  margin: 2em 0 1.7em;
+  padding: 0.75em 0.8em;
+  font-size: 1.2em;
+  font-weight: bold;
+  text-align: left;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+  color: #17170f;
+  background: #f2d52e;
+  border: 2px solid #17170f;
+  box-shadow: 4px 4px 0 #17170f;
+}
+
+/* ---- 正文 ---- */
+p {
+  margin: 0 0 0.9em;
+  text-indent: 0;
+  line-height: 1.84;
+}
+
+/* ---- 插图 ---- */
+div.pic {
+  margin: 1.9em 0;
+  padding: 8px;
+  background: #ffffff;
+  border: 2px solid #17170f;
+  box-shadow: 5px 5px 0 #f2d52e;
+  text-align: center;
+}
+
+img.pic {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+div.pic img.pic {
+  display: block;
+  margin: 0 auto;
+}
+
+p.cap {
+  margin: 0;
+  padding: 0.45em 0.6em;
+  text-indent: 0;
+  text-align: center;
+  color: #fffbe6;
+  background: #17170f;
+  letter-spacing: 0.1em;
+  line-height: 1.6;
+  font-weight: bold;
+}

@@ -137,9 +137,10 @@ from .cover import (
     _book_stem, _cover_images_in, find_cover_image, cover_style_ids,
     cover_style_name, cover_style_id, _draw_vcol, _vlayout,
     _draw_vtitle, _hwidth, _draw_htext, _fit_hfont,
-    _draw_author, _vgradient, _cover_sujian, _cover_indigo,
-    _cover_cinnabar, _cover_ink, _cover_minimal, make_cover,
-    cover_for_book, download_cover_image,
+    _draw_author, _vgradient, _dashed_rect, _cover_sujian, _cover_indigo,
+    _cover_cinnabar, _cover_ink, _cover_minimal, _cover_rose,
+    _cover_seachart, _cover_lemon, _cover_bamboo, _cover_terminal,
+    make_cover, cover_for_book, download_cover_image,
 )
 from .store import (
     RULES_PACK_FORMAT, RULES_PACK_VERSION, compile_custom, export_rules_pack,

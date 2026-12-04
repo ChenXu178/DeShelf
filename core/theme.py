@@ -30,7 +30,7 @@ CUSTOM_PREFIX = "custom:"
 THEME_PREVIEW_SIZE = (824 , 1648)
 
 
-THEME_THUMB_SUFFIX = ".png"        # 预览图与 CSS 同名：01-minimal.css -> 01-minimal.png
+THEME_THUMB_SUFFIX = ".webp"       # 预览图与 CSS 同名：01-minimal.css -> 01-minimal.webp
 
 
 CSS_DPI = 96
@@ -148,7 +148,7 @@ def load_theme(tid):
 
 
 def theme_thumb_path(css_path):
-    """CSS 对应的同名预览图路径：01-minimal.css -> 01-minimal.png。"""
+    """CSS 对应的同名预览图路径：01-minimal.css -> 01-minimal.webp。"""
     return os.path.splitext(css_path)[0] + THEME_THUMB_SUFFIX
 
 
@@ -157,7 +157,7 @@ def list_themes():
 
     每个主题额外带上：
       path       CSS 绝对路径
-      preview    同名预览图的绝对路径（没有图时是空串）
+      preview    同名 WebP 预览图的绝对路径；旧版 PNG 暂作回退，没有图时是空串
       stale      有图但图比 CSS 旧（改过 CSS 没重新生成）
     """
     d = styles_dir()
@@ -175,10 +175,13 @@ def list_themes():
             continue
         t = parse_theme(css, n)
         t["path"] = path
-        png = theme_thumb_path(path)
-        if os.path.isfile(png):
-            t["preview"] = png
-            t["stale"] = _older_than(png, path)
+        thumb = theme_thumb_path(path)
+        legacy = os.path.splitext(path)[0] + ".png"
+        preview = thumb if os.path.isfile(thumb) else (
+            legacy if os.path.isfile(legacy) else "")
+        if preview:
+            t["preview"] = preview
+            t["stale"] = _older_than(preview, path)
         else:
             t["preview"] = ""
             t["stale"] = False

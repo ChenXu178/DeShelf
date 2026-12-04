@@ -2,7 +2,7 @@
 """core.cover
 
 职责
-    封面生成：五种内置风格的绘制、自动选图与裁切、网络封面下载落地。
+    封面生成：十种内置风格的绘制、自动选图与裁切、网络封面下载落地。
 不负责
     不打包 EPUB（用 core.export.epub）、不渲染主题预览。
 依赖
@@ -145,6 +145,11 @@ COVER_STYLES = (
     ("cinnabar", "朱印", "Vermilion"),
     ("ink", "墨韵", "Ink"),
     ("minimal", "极简", "Minimal"),
+    ("rose", "玫瑰笺", "Rose"),
+    ("seachart", "海图", "Sea Chart"),
+    ("lemon", "柠檬印刷", "Lemon Press"),
+    ("bamboo", "竹简", "Bamboo Slip"),
+    ("terminal", "终端绿", "Terminal"),
 )
 
 
@@ -419,12 +424,161 @@ def _cover_minimal(text, author, size):
     return im
 
 
+def _dashed_rect(d, box, fill, width=1, dash=10, gap=6):
+    """画虚线框：横竖两条边分别虚线化，纯 PIL 实现，不依赖额外绘图库。"""
+    x0, y0, x1, y1 = box
+    for x in range(x0, x1, dash + gap):
+        d.line([x, y0, min(x + dash, x1), y0], fill=fill, width=width)
+        d.line([x, y1, min(x + dash, x1), y1], fill=fill, width=width)
+    for y in range(y0, y1, dash + gap):
+        d.line([x0, y, x0, min(y + dash, y1)], fill=fill, width=width)
+        d.line([x1, y, x1, min(y + dash, y1)], fill=fill, width=width)
+
+
+def _cover_rose(text, author, size):
+    """玫瑰笺：浅玫瑰纸面 + 梅紫双线框 + 横排压印书名与菱形角饰。"""
+    from PIL import Image, ImageDraw
+    W, H = size
+    PAPER, PLUM = (250, 239, 242), (106, 56, 80)
+    LINE, MUTED = (214, 170, 188), (150, 98, 122)
+    im = Image.new("RGB", size, PAPER)
+    d = ImageDraw.Draw(im)
+    d.rectangle([26, 26, W - 27, H - 27], outline=LINE, width=2)
+    d.rectangle([36, 36, W - 37, H - 37], outline=LINE, width=1)
+    for x, y in ((26, 26), (W - 27, 26), (26, H - 27), (W - 27, H - 27)):
+        d.rectangle([x - 4, y - 4, x + 4, y + 4], fill=PLUM)
+
+    font = _fit_hfont(d, text, W - 190, "kai", hi=76, lo=28, track=6)
+    if font is not None:
+        y = H * 0.34
+        _draw_htext(d, text, W / 2.0, y, font, PLUM, 6)
+        d.line([W / 2.0 - 90, y + font.size + 34,
+                W / 2.0 + 90, y + font.size + 34], fill=LINE, width=2)
+        d.rectangle([W / 2.0 - 5, y + font.size + 29,
+                     W / 2.0 + 5, y + font.size + 39], fill=PLUM)
+    if author:
+        _draw_author(d, author, W / 2.0, H * 0.52, W - 220, MUTED,
+                     "kai", hi=30, lo=16, track=4)
+    return im
+
+
+def _cover_seachart(text, author, size):
+    """海图：海青纸面 + 虚线海图框与罗盘标 + 蓝绿横排书名。"""
+    from PIL import Image, ImageDraw
+    W, H = size
+    PAPER, INK = (236, 247, 247), (27, 62, 68)
+    ACCENT, LINE = (32, 118, 126), (123, 174, 180)
+    im = Image.new("RGB", size, PAPER)
+    d = ImageDraw.Draw(im)
+    d.rectangle([18, 18, W - 19, H - 19], fill=(248, 253, 253),
+                outline=LINE, width=2)
+    _dashed_rect(d, (30, 30, W - 31, H - 31), ACCENT, width=1, dash=12, gap=7)
+    d.ellipse([52, 52, 94, 94], outline=ACCENT, width=2)
+    d.line([73, 58, 73, 88], fill=ACCENT, width=2)
+    d.line([58, 73, 88, 73], fill=ACCENT, width=2)
+
+    font = _fit_hfont(d, text, W - 190, "hei", hi=74, lo=26, track=4)
+    if font is not None:
+        y = H * 0.38
+        _draw_htext(d, text, W / 2.0, y, font, INK, 4)
+        d.line([W / 2.0 - 110, y + font.size + 30,
+                W / 2.0 + 110, y + font.size + 30], fill=ACCENT, width=2)
+    if author:
+        _draw_author(d, author, W / 2.0, H * 0.57, W - 230, LINE,
+                     "hei", hi=26, lo=14, track=3)
+    return im
+
+
+def _cover_lemon(text, author, size):
+    """柠檬印刷：亮黄与纯黑强对比，标题黄底黑框带黑投影，作者反白黑条。"""
+    from PIL import Image, ImageDraw
+    W, H = size
+    PAPER, YELLOW, BLACK = (255, 251, 230), (242, 213, 46), (23, 23, 15)
+    im = Image.new("RGB", size, PAPER)
+    d = ImageDraw.Draw(im)
+    d.rectangle([46, 118, W - 46, 272], fill=BLACK)
+    d.rectangle([38, 110, W - 54, 264], fill=YELLOW, outline=BLACK, width=3)
+    for i in range(3):
+        d.rectangle([W - 96, 70 + i * 12, W - 32, 76 + i * 12], fill=BLACK)
+
+    font = _fit_hfont(d, text, W - 140, "hei", hi=68, lo=26, track=2)
+    if font is not None:
+        _draw_htext(d, text, W / 2.0, 110 + (154 - font.size) / 2.0,
+                    font, BLACK, 2)
+    d.rectangle([72, H - 214, W - 72, H - 158], fill=BLACK)
+    if author:
+        _draw_author(d, author, W / 2.0, H - 207, W - 180, YELLOW,
+                     "hei", hi=28, lo=15, track=3)
+    return im
+
+
+def _cover_bamboo(text, author, size):
+    """竹简：淡竹纹底 + 深竹绿书签 + 米白竖排书名，古典但不沿用旧金框。"""
+    from PIL import Image, ImageDraw
+    W, H = size
+    PAPER, STRIPE = (232, 220, 195), (222, 208, 179)
+    GREEN, CREAM = (70, 84, 59), (245, 240, 223)
+    im = Image.new("RGB", size, PAPER)
+    d = ImageDraw.Draw(im)
+    for x in range(0, W, 22):
+        d.line([x, 0, x, H], fill=STRIPE, width=1)
+    d.rectangle([44, 72, W - 45, H - 72], fill=GREEN,
+                outline=(139, 154, 108), width=2)
+
+    info = _draw_vtitle(d, text, (110, 120, W - 110, H - 180),
+                        CREAM, "kai", hi=92)
+    if info:
+        px_ = info["size"]
+        cx, half = info["x_right"], px_ * 0.5
+        d.line([cx - half, info["y0"] - px_ * 0.4,
+                cx + half, info["y0"] - px_ * 0.4],
+               fill=(180, 196, 140), width=2)
+        d.line([cx - half, info["y0"] + info["block_h"] + px_ * 0.28,
+                cx + half, info["y0"] + info["block_h"] + px_ * 0.28],
+               fill=(180, 196, 140), width=2)
+    if author:
+        _draw_author(d, author, W / 2.0, H - 150, W - 180, (88, 104, 72),
+                     "kai", hi=28, lo=15, track=4)
+    return im
+
+
+def _cover_terminal(text, author, size):
+    """终端绿：近黑底 + 细网格 + 荧光绿命令式书名，科幻技术感。"""
+    from PIL import Image, ImageDraw
+    W, H = size
+    BG, GRID = (11, 18, 14), (22, 44, 30)
+    GREEN, DIM = (125, 255, 155), (63, 143, 83)
+    im = Image.new("RGB", size, BG)
+    d = ImageDraw.Draw(im)
+    for y in range(60, H, 24):
+        d.line([36, y, W - 36, y], fill=GRID, width=1)
+    d.rectangle([28, 44, W - 29, H - 45], outline=DIM, width=1)
+    d.rectangle([28, 44, W - 29, 84], fill=(16, 34, 22))
+
+    prompt = "> " + text
+    font = _fit_hfont(d, prompt, W - 150, "hei", hi=58, lo=22, track=1)
+    if font is not None:
+        y = H * 0.34
+        _draw_htext(d, prompt, W / 2.0, y, font, GREEN, 1)
+        d.line([W / 2.0 - 120, y + font.size + 26,
+                W / 2.0 + 120, y + font.size + 26], fill=DIM, width=1)
+    if author:
+        _draw_author(d, "// " + author, W / 2.0, H * 0.55, W - 180, DIM,
+                     "hei", hi=26, lo=14, track=2)
+    return im
+
+
 _COVER_DRAW = {
     "sujian": _cover_sujian,
     "indigo": _cover_indigo,
     "cinnabar": _cover_cinnabar,
     "ink": _cover_ink,
     "minimal": _cover_minimal,
+    "rose": _cover_rose,
+    "seachart": _cover_seachart,
+    "lemon": _cover_lemon,
+    "bamboo": _cover_bamboo,
+    "terminal": _cover_terminal,
 }
 
 

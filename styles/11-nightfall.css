@@ -1,0 +1,76 @@
+@charset "utf-8";
+/*!
+* @theme-name: 夜航深蓝 Midnight Voyage
+* @theme-version: 1.0
+* @description: 深海军蓝页底配暖象牙文字与旧金色点缀，章名两侧嵌小菱形，插图收进深蓝画框，适合夜间连续阅读。
+*/
+
+html {
+  background: #101a2a;
+}
+
+body {
+  margin: 1.9em 1.5em;
+  color: #e8e2d4;
+  line-height: 1.92;
+  text-align: justify;
+  background: #101a2a;
+}
+
+/* ---- 章节标题 ---- */
+h2 {
+  margin: 2.4em 0 1.9em;
+  padding: 0 0 0.9em;
+  font-size: 1.2em;
+  text-align: center;
+  letter-spacing: 0.18em;
+  line-height: 1.6;
+  color: #f6e3b4;
+  border-bottom: 1px solid #31435a;
+}
+
+h2::before,
+h2::after {
+  content: "◆";
+  display: inline-block;
+  margin: 0 0.7em;
+  font-size: 0.55em;
+  color: #c8a85f;
+  vertical-align: 0.2em;
+}
+
+/* ---- 正文 ---- */
+p {
+  margin: 0 0 0.9em;
+  text-indent: 2em;
+  line-height: 1.92;
+}
+
+/* ---- 插图 ---- */
+div.pic {
+  margin: 2em 0;
+  padding: 10px;
+  background: #18263a;
+  border: 1px solid #354a63;
+  text-align: center;
+}
+
+img.pic {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+div.pic img.pic {
+  display: block;
+  margin: 0 auto;
+}
+
+p.cap {
+  margin: 0.8em 0 0;
+  text-indent: 0;
+  text-align: center;
+  color: #b7c6d6;
+  letter-spacing: 0.1em;
+  line-height: 1.6;
+}
