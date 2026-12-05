@@ -42,7 +42,7 @@ MARK_NOTCH = 1.1                # 书签底端的 V 形缺口（大尺寸才看�
 
 OUT_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "assets", "deshelf.ico")
-ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
+ICO_SIZES = (32, 48, 64, 128, 256)
 SS = 8  # 超采样倍数
 
 
