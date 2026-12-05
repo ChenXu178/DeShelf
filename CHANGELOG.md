@@ -3,7 +3,71 @@
 卷帙 DeShelf 的版本变更记录，最新在前；每个版本先中文、后英文。
 Release history for DeShelf, newest first: Chinese, then English.
 
-> 当前版本 / Current: **v1.6.1M** · 项目主页 / Home: [github.com/podcatcher962/DeShelf](https://github.com/podcatcher962/DeShelf)
+> 当前版本 / Current: **v1.6.2M** · 项目主页 / Home: [github.com/ChenXu178/DeShelf](https://github.com/ChenXu178/DeShelf)
+
+---
+
+## v1.6.2M
+
+### 中文
+
+这一版把「清洗 · 预览 · 排版」继续接上：已清洗内容能双击回原文、右键排除误删，批量清洗可挑书预览；主题预览加了 PPI，版面从 10 套扩到 20 套、内置封面从 5 种扩到 10 种；桌面端代码拆成 `core/` 与 `jzui/`，旧源码入口不再保留，EXE 用法不变。
+
+**功能新增**
+
+① **已清洗内容跳原文**——双击「已清洗内容」的任一条，打开正文预览并直接定位、选中对应原文行；原文行号对不上时按内容在附近优先、全文兜底查找，仍找不到就夹到最近位置并提示。从这个入口进的预览不显示「创建章节」，免得把清洗残留误建成章。
+② **手动排除清洗**——在「已清洗内容」右键某行选「排除清洗」，该行按原文行号记进 `.deshelf_index.json` 的 `clean_skip`，以后每次清洗都原样保留（标点回贴、断行合并、简繁去重、重复标题都不碰），左右预览也不再标红；同一原文行的多条明细一起移除。底栏「取消排除清洗」一次清空本书全部排除，重新扫描会按源文件接回，索引里的负数 / 重复 / 坏值自动丢弃。
+③ **批量清洗挑书预览**——清洗页新增「预览书籍」下拉，只列①书库勾选的书；切换后按新书重跑「预览效果」，忙时先记下待刷新、等当前任务收尾再补上，没勾书则清空左右栏并提示，不再弹窗打断。
+④ **主题预览 PPI**——版面主题窗口在宽、高之外多了「PPI」（默认 160，可用 48–1200）：同一像素尺寸下 PPI 越高，CSS 视口越窄、正文相对越大；预览缓存键把 PPI 算进去，缩略图生成脚本也支持 `--ppi`。预览框外加了一圈浅灰衬边，白色主题不再和界面糊在一起。
+⑤ **内置主题扩到 20 套**——原有 10 套之外新增夜航深蓝 / 打字稿 / 玫瑰笺 / 页边手记 / 海图蓝绿 / 柠檬印刷 / 竹简钞本 / 终端绿 / 双色胶印 / 酒红烫金；缩略图改为 WebP，旧 PNG 仍作回退。
+⑥ **内置封面扩到 10 种**——新增玫瑰笺 / 海图 / 柠檬印刷 / 竹简 / 终端绿五种内置风格；风格切换与一键统一换封面照常生效，自选图与网络封面不受影响。
+
+**行为变更**
+
+① **正文预览始终显示原文**——切分仍在清洗后正文上做，但章节起点与手工建章锚点都经 `src` 映射换回原始文件行；预览逐行显示原文，空行、缩进、特殊空白原样保留。旧索引里按清洗后行号记的手工章会按内容重新定位，不会因清洗规则改动整章错位。
+② **「已清洗内容」顺手刷新对比**——弹窗和左右栏共用同一次清洗结果，首次打开就把「清洗前 / 清洗后」填好；关窗时若改过排除记录，会按新结果重跑预览，不用再点一次「预览效果」。
+③ **主题字号与词表**——10 套旧主题的 `h2` 统一加了 `font-size: 1.2em`，章名相对正文更醒目（只影响 EPUB）；广告识别补上「校对排版 / 精校书籍 / 仅供试读」。
+
+**问题修复与优化**
+
+① **图标去掉小尺寸帧**——`assets/deshelf.ico` 不再生成 16、24 像素图标，只保留 32/48/64/128/256，避免高分屏下系统挑到模糊的小图。
+② **源码分层**——`jzcore.py` 与 `Juanzhi_Desktop.py` 拆成 `core/` 与 `jzui/`，源码和打包都从 `main.py` 进；功能、索引与导出路径不变，清洗一致性测试适配新模块。
+③ **文档与版本信息**——README 拆成中英两份，网页「关于」把 EPUB 说明从 2.0 更正为 3.0；当前版本同步到 `v1.6.2M`。
+
+**不兼容变更**
+
+① **旧源码入口失效**——`python Juanzhi_Desktop.py` 和 `import jzcore` 不再可用；源码启动改用 `python main.py`，模块导入改用 `import core` / `import jzui`。打包出的 EXE、`.deshelf_index.json` 与导出文件格式不受影响；仅影响直接调用旧模块的脚本 / 测试，仓库内独立 `_test_*.py` 已移除。
+② **预览图文件名变更**——主题缩略图从 `.png` 改成 `.webp`；旧 PNG 仍可读回，但自行生成或引用缩略图的脚本要跟着改。
+
+### English
+
+This release keeps joining the dots across cleaning, preview and layout: cleaned items can jump back to the original text and be excluded by right-click, batch cleaning can preview whichever book you pick, theme previews gain PPI, built-in layouts grow from 10 to 20 and covers from 5 to 10. The desktop code is split into `core/` and `jzui/`; the old source entry points are gone, while the EXE behaves the same.
+
+**New features**
+
+(1) **Cleaned items jump to the source text.** Double-click any row in “已清洗内容” to open the text preview at that original line with the whole line selected. When the recorded line no longer matches, the app looks nearby first and then the whole file, and clamps to the nearest line with a note if nothing matches. This preview hides “New chapter”, so a cleaning remnant cannot be turned into a chapter by accident.
+(2) **Manual cleaning exclusions.** Right-click a row and choose “Exclude from cleaning”. The source line is saved as `clean_skip` in `.deshelf_index.json`; every later clean leaves it untouched — punctuation pull-back, paragraph unwrapping, simplified/traditional dedupe and repeated-title cleaning all skip it — and the side-by-side preview stops tinting it. All records for the same source line are removed together. “Clear exclusions” drops every exclusion for the book, rescanning restores them by source path, and bad, duplicate or negative values in the index are discarded.
+(3) **Pick the book for batch-clean preview.** A “Preview book” combo on the clean tab lists only books selected on the library tab. Changing it re-runs “Preview”; if a job is busy the refresh is queued, and with no books selected the panes are cleared with a hint instead of a dialog.
+(4) **PPI for theme previews.** The theme window adds a PPI field (default 160, range 48–1200) beside width and height: at the same pixel size, a higher PPI means a narrower CSS viewport and relatively larger text. The preview cache key includes PPI and the thumbnail generator accepts `--ppi`. A light-grey mat around the preview keeps white themes from blending into the window.
+(5) **20 built-in themes.** On top of the original ten: Midnight Voyage, Typescript, Rose Vellum, Marginalia, Sea Chart, Lemon Press, Bamboo Slip, Terminal, Riso Print and Gilded Classics. Thumbnails move to WebP, with old PNGs still accepted as a fallback.
+(6) **10 built-in covers.** Five new styles — Rose, Sea Chart, Lemon Press, Bamboo Slip and Terminal — join the existing five. Style switching and “apply built-in cover to all” work as before, and user-picked or downloaded covers are untouched.
+
+**Behavior changes**
+
+(1) **Text preview always shows the original file.** Splitting still runs on cleaned text, but chapter starts and manual chapter anchors are mapped back to original line numbers via `src`; the preview renders the original text line by line, with blank lines, indentation and unusual whitespace preserved. Old manual-chapter records that used cleaned line numbers are relocated by content, so a changed cleaning rule no longer shifts a whole chapter.
+(2) **Opening cleaned items refreshes the comparison.** The dialog and the two preview panes share one cleaning pass, so “before / after” is filled in on first open; closing the dialog after changing exclusions re-runs the preview. No extra click on “Preview” is needed.
+(3) **Theme typography and ad patterns.** All ten original themes add `font-size: 1.2em` to `h2`, making chapter titles stand out more against the body (EPUB only). Ad detection also recognises 校对排版 / 精校书籍 / 仅供试读.
+
+**Fixes & optimisations**
+
+(1) **No low-resolution icon frames.** `assets/deshelf.ico` no longer contains 16- and 24-pixel frames; only 32/48/64/128/256 remain, so high-DPI systems cannot pick a blurry small icon.
+(2) **Layered source tree.** `jzcore.py` and `Juanzhi_Desktop.py` are split into `core/` and `jzui/`, with `main.py` as the single entry for both source runs and packaging. Behaviour, the index and export paths are unchanged; the cleaning-parity test now imports from `core`.
+(3) **Docs and version metadata.** The README is split into Chinese and English files, the web “About” text now says EPUB 3.0 instead of 2.0, and the current version is `v1.6.2M`.
+
+**Incompatible changes**
+
+(1) **Old source entry points are removed.** `python Juanzhi_Desktop.py` and `import jzcore` no longer work; use `python main.py` and `import core` / `import jzui`. The packaged EXE, `.deshelf_index.json` and export formats are unaffected. Only scripts and tests that called the old top-level modules need updating; the standalone `_test_*.py` scripts were removed from the repository.
+(2) **Theme thumbnail names changed.** Preview images are now `.webp` instead of `.png`; existing PNGs are still read, but scripts that generate or reference thumbnails need to follow the new suffix.
 
 ---
 

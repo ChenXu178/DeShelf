@@ -23,7 +23,7 @@ APP_CN = "卷帙"
 APP_EN = "DeShelf"
 
 
-APP_VER = "v1.6.1M"
+APP_VER = "v1.6.2M"
 
 
 INDEX_NAME = ".deshelf_index.json"

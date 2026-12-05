@@ -680,7 +680,7 @@ TEXTS = {
         "about_title": "关于 %s %s",
         "about_what": "本地文本整理工具：扫描 · 清洗 · 分章 · 导出\n"
                       "文件只在本机处理、不上传；仅在你勾选插图校验 / 下载插图时联网取图。",
-        "about_repo": "GitHub 主页 / 查看最新版：\nhttps://github.com/podcatcher962/DeShelf/releases",
+        "about_repo": "GitHub 主页 / 查看最新版：\nhttps://github.com/ChenXu178/DeShelf/releases",
         "usage_title": "使用说明", "disclaimer_title": "免责声明",
         "help_text": HELP_ZH, "disclaimer_text": DISC_ZH,
         "about_win": "版权与许可",
@@ -1033,7 +1033,7 @@ TEXTS = {
         "about_what": "A local TXT organizer: scan · clean · split · export\n"
                       "Files never leave your computer; the network is used only "
                       "for opt-in illustration check / download.",
-        "about_repo": "GitHub homepage / latest release:\nhttps://github.com/podcatcher962/DeShelf/releases",
+        "about_repo": "GitHub homepage / latest release:\nhttps://github.com/ChenXu178/DeShelf/releases",
         "usage_title": "User Guide", "disclaimer_title": "Disclaimer",
         "help_text": HELP_EN, "disclaimer_text": DISC_EN,
         "about_win": "Copyright & License",

@@ -4,7 +4,9 @@
 
 > Local TXT organizer — scan · clean · split · **export EPUB / TXT**
 >
-> Current version **v1.6.1M**. See [CHANGELOG.md](CHANGELOG.md) for every release.
+> Current version **v1.6.2M**. See [CHANGELOG.md](CHANGELOG.md) for every release.
+>
+> Starting with the current version **v1.6.2M**, **the web build is no longer maintained**; the rest of this README covers the desktop build only.
 
 ## What it is
 
@@ -24,8 +26,8 @@ It fits these cases:
 |---|---|
 | **1 Scan** | Recursively scans `.txt` / `.text`, auto-detects encoding (UTF-8 / UTF-8 BOM / UTF-16 / GBK), counts characters (万/亿 or K/M), flags duplicates by content MD5; guesses title and author, and a right-click menu edits them, opens the file location or removes the book from the list (file kept). The desktop build also has “Add files…” to import a few books without scanning a folder |
 | **2 Clean** | 15 rules. On by default: URL lines, site promos, pagination leftovers, corrupted lines, repeated chapter titles, collapse blank runs, trim line ends, full-width to half-width. Off by default: keep illustration links, verify illustration links, punctuation alone on a line, join mid-sentence breaks, delete all blank lines, paragraph indent, duplicate simplified/traditional lines. Removed lines, trimmed spans and mojibake characters are tinted in the preview; a **cleaned-items window** lists each removal with its source line and matched rule; custom rules and JSON rule packs are supported |
-| **3 Chapters** | Built-in Chinese web-novel patterns, eight ready-made templates or your own regex (global / per book); multi-level headings (part / volume / chapter) become separate entries; the **chapter-tree check** flags missing chapters, duplicates, out-of-order and wrong numbers, with jump-to-issue and an exportable tree report; the list indents by level and chapters can be removed from the TOC and restored. The desktop build adds a **line-by-line text preview** with regex search and “create chapter” from a selected line |
-| **4 Export** | EPUB 3 (both nav and NCX TOCs, nested by part / volume / chapter; ten layout themes or custom CSS; per-book covers; illustrations downloaded and packed in), merged TXT, one file per chapter. Five file-name formats; the desktop build offers three destinations (new folder / overwrite with `.bak` backup / export only) while the web build saves or downloads book by book; an optional “清洗内容汇总.txt” lists everything removed |
+| **3 Chapters** | Built-in Chinese serial-novel patterns, eight ready-made templates or your own regex (global / per book); multi-level headings (part / volume / chapter) become separate entries; the **chapter-tree check** flags missing chapters, duplicates, out-of-order and wrong numbers, with jump-to-issue and an exportable tree report; the list indents by level and chapters can be removed from the TOC and restored. The desktop build adds a **line-by-line text preview** with regex search and “create chapter” from a selected line |
+| **4 Export** | EPUB 3 (both nav and NCX TOCs, nested by part / volume / chapter; ten layout themes or custom CSS; per-book covers; illustrations downloaded and packed in), merged TXT, one file per chapter. Five file-name formats; the desktop build offers three destinations (new folder / overwrite with `.bak` backup / export only); an optional “清洗内容汇总.txt” lists everything removed |
 
 Also: remembers the last folder and mode, caches the scan index for instant reload, exports the book list as CSV, imports / exports rule packs as JSON, finds duplicates by content fingerprint, and ships a bilingual UI.
 
@@ -34,10 +36,9 @@ Also: remembers the last folder and mode, caches the scan index for instant relo
 - **Chapters you can see and edit**: in the desktop build, double-click any chapter for a line-by-line view with regex search, and create a chapter from a selected line. A chapter that was split by mistake can be removed from the TOC — its text merges into the neighbour and can be restored at any time.
 - **Multi-level TOC with per-chapter checks**: parts / volumes / chapters become separate entries indented by level; missing chapters, duplicates, ordering and wrong numbers are flagged one by one, with jump-to-issue and an exportable tree report.
 - **Cleaning you can verify**: 15 rules cover ads, URLs, page navigation, mojibake and duplicated simplified/traditional text. The preview tints whole-line removals, trimmed spans and corrupted characters separately, while the cleaned-items window and “清洗内容汇总.txt” give the source line and matched rule.
-- **Chinese web-novel headings understood**: built-in patterns for 第X章 / 卷X / Chapter N / 序章 / 楔子 / 番外, plus digit-by-digit numerals (`第四八二章`), elided “一” (`一百十`) and unnumbered extras grouped under their own parent.
+- **Chinese serial-novel headings understood**: built-in patterns for 第X章 / 卷X / Chapter N / 序章 / 楔子 / 番外, plus digit-by-digit numerals (`第四八二章`), elided “一” (`一百十`) and unnumbered extras grouped under their own parent.
 - **Illustrations kept with the book**: keep, verify and download inline pictures, numbered `001`, `002`… and converted to JPG; they are packed into the EPUB and `alt` becomes the caption.
 - **Large jobs keep the window responsive**: scanning, cleaning, splitting, exporting and illustration traffic are orchestrated in the background, with progress and logs visible live.
-- **One set of logic for desktop and web**: cleaning, splitting, checks, chapter removal and export agree on both; the desktop build adds the line-by-line preview, manual chapter creation and in-place write-back, while the web build is ready to use as soon as it opens.
 
 ## Quick start
 
@@ -49,12 +50,6 @@ Download `DeShelf.exe` from [Releases](https://github.com/ChenXu178/DeShelf/rele
 2. Tick rules in **Clean** → **Preview** to see what will be removed or trimmed
 3. **Try split** in **Chapters** to check the count and the check column
 4. Choose destination, formats, file names, layout theme and covers in **Export** → **Start**
-
-### Web build
-
-double-click `web/DeShelf.html` (or `DeShelf.html` from the release)
-
-Chrome / Edge can authorize a whole folder (directory mode): scan, write the index cache and batch-save into the same folder. Other browsers fall back to file mode, one book in and one result downloaded. The web build **cannot overwrite files in place** and is not suited to a library of several hundred books.
 
 ### Screenshots
 
@@ -71,22 +66,12 @@ The desktop app as of v1.6.1M:
 | **⑦ Covers** | |
 | <img src="screenshot/7.封面.png" width="480" alt="Covers"> | |
 
-### Desktop vs web
-
-| | Desktop EXE | Web HTML |
-|---|---|---|
-| Hundreds of books in one batch | ✅ Recommended | Limited by browser memory |
-| In-place overwrite + `.bak` backup | ✅ | ❌ (downloads a copy) |
-| Line-by-line preview / manual chapters | ✅ | ❌ |
-| Cross-platform (macOS / Linux / phone) | Windows only | ✅ Any modern browser |
-| Folder authorization + batch write-back | ✅ | ✅ (Chrome / Edge only) |
-
 ## Configuration
 
 ### Config file and cache
 
 - **User config**: `~/.deshelf_config.json` (on Windows `C:\Users\<you>\.deshelf_config.json`). It stores the last folder, output folder and destination, UI language, ticked rules, custom rules, whether to write the cleanup summary, theme, cover style and file-name template. Editing it by hand is rarely needed.
-- **Library index**: `.deshelf_index.json` inside the library folder, holding title, author, encoding, character count, MD5 and relative path for each book, plus the global / per-book chapter regex, manual chapters and removed-chapter records. It is invalidated by modification time + file size. Directory mode in the web build reads and writes the same file, but only the basic book fields (encoding, characters, MD5, title, author…); rule and manual-chapter fields are maintained by the desktop build.
+- **Library index**: `.deshelf_index.json` inside the library folder, holding title, author, encoding, character count, MD5 and relative path for each book, plus the global / per-book chapter regex, manual chapters and removed-chapter records. It is invalidated by modification time + file size.
 
 ### Rules and rule packs
 
@@ -104,25 +89,22 @@ The desktop app as of v1.6.1M:
 
 - Up to 300 links are tried per book; each verification times out after 6 s and each download after 20 s. In the desktop build an image may be at most 16 MB, failures are retried twice with backoff, and each batch has a 30–900 s budget — images already fetched are kept when it runs out.
 - Desktop concurrency is 6 by default and can be changed with the `JUANZHI_IMG_CONCURRENCY` environment variable (1–32).
-- The desktop build saves images under “output folder/插图/book title” as `001`, `002`…; both builds convert webp / gif / bmp to JPG and, when an EPUB is exported, pack them into the book, rewrite the links to the in-book paths and keep `alt` as the caption. The web build does not write an illustration folder.
+- The desktop build saves images under “output folder/插图/book title” as `001`, `002`…; webp / gif / bmp are converted to JPG and, when an EPUB is exported, packed into the book, with links rewritten to in-book paths and `alt` kept as the caption.
 
 ### Runtime and dependencies
 
 - **Desktop**: a single Windows EXE; no Python needed at runtime. Running from source needs Python ≥ 3.9 (developed and packaged with 3.13.17, Tk 8.6). Dependencies in `requirements.txt`: Pillow (covers and theme thumbnails), html2image (drives the local Chrome / Edge / Chromium to render layout previews; no browser is redistributed), PyInstaller (build only).
 - **Build**: `build.bat` produces `dist/卷帙.exe` (~14 MB) in one command.
-- **Web build**: one ~0.34 MB HTML file, zero dependencies; needs a modern browser (TextDecoder, CompressionStream). Directory mode requires Chrome / Edge (File System Access API over HTTPS or a local file).
 
 ## Known limitations
 
 - **TXT only**: input is limited to `.txt` / `.text`. EPUB / PDF / MOBI and DRM are not supported, and the app never downloads books.
 - **Encoding detection is heuristic**: BOM → UTF-16 → strict UTF-8 → GBK. Old files in Big5, Shift-JIS or similar may be read as GBK and come out as mojibake; convert them to UTF-8 first.
 - **Chapter detection has limits**: a regular heading must start the line, be at most 50 characters, and not end with “。”. A heading sharing its line with body text is split at the colon (the line may be up to 90 characters, the heading part up to 30). Unusual styles need a custom regex (also capped at 50 characters, and it replaces the built-in library entirely); if a regex still cannot find a heading, create the chapter manually in the desktop text preview.
-- **Illustration downloads depend on the site**: hotlink protection, certificates and timeouts can all make them fail. In the web build, CORS blocks reading the bytes of cross-origin images, so those books need the desktop app.
-- **Web build boundaries**: file mode cannot write back in place; iOS browsers and Firefox have no folder authorization; browser memory limits large libraries.
-- **The web build rewrites the index**: a directory-mode scan rewrites `.deshelf_index.json` with basic book fields only, so per-book rules, manual chapters and removed-chapter records are not written back by the web build. Back up the index before mixing both builds on one library.
+- **Illustration downloads depend on the site**: hotlink protection, certificates and timeouts can all make them fail.
 - **Themes and covers affect EPUB only**: merged TXT and per-chapter TXT carry no styling; the final look depends on the reader's CSS support.
 - **Theme previews need a local browser**: without Chrome / Edge / Chromium the large preview fails, but choosing a theme and exporting still work.
-- **Windows EXE only**: macOS, Linux and phones should use the web build; there is no native installer or auto-update.
+- **Windows EXE only**: there are no native builds for macOS, Linux or phones, and no auto-update.
 - **Cleaning can over-delete**: preview first, keep the cleanup summary for spot checks, and confirm `.bak` before overwriting originals.
 
 ## Tested for this release
@@ -130,12 +112,10 @@ The desktop app as of v1.6.1M:
 Full regression before release (numbers come from the scripts in this repo):
 
 - Python: 212 core / 86 end-to-end / 118 covers / 87 UI / 43 bilingual / 26 async — all pass
-- Web: 153 core / 81 real-browser smoke — all pass (headless browser clicking the real UI)
-- Cross-end parity: 66 checks pass (the same text is compared character by character between Python and the web build)
 
 ## Disclaimer
 
-DeShelf only cleans, splits and converts files already on your machine; it neither provides nor stores any book content. It does not connect to the network by default — network access happens only when you opt in to illustration verification / download or paste a cover URL, and whatever is fetched stays on your computer (the web page also loads an anonymous visit counter, which never touches your files). Users must make sure they have the right to process their files; any copyright or legal issue arising from use of the tool is the user's responsibility. The software is provided “as is”; the author is not liable for data loss or damage. Back up before using in-place overwrite.
+DeShelf only cleans, splits and converts files already on your machine; it neither provides nor stores any book content. It does not connect to the network by default — network access happens only when you opt in to illustration verification / download or paste a cover URL, and whatever is fetched stays on your computer. Users must make sure they have the right to process their files; any copyright or legal issue arising from use of the tool is the user's responsibility. The software is provided “as is”; the author is not liable for data loss or damage. Back up before using in-place overwrite.
 
 ## License & attribution
 
