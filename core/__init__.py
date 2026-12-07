@@ -153,6 +153,13 @@ from .tasks import (
     IMG_TASK_SLACK, img_task_budget, _task_deadline, _task_state,
     _past, _Gate,
 )
+from .update import (
+    OWNER, REPO, RELEASES_URL, ATOM_URL, LATEST_URL, API_URL, UpdateError,
+    parse_version, is_newer, check_latest, parse_atom, download_update,
+    current_exe_path, prepare_replacement, launch_updater, cleanup_update,
+    update_status_path, read_update_status, clear_update_status,
+    launch_marker_path, script_started_path, read_update_marker, clear_update_markers,
+)
 from .aio import (
     run_io, load_text_async, scan_file_async, file_md5_async,
     text_files_under_async, clean_text_async, split_chapters_async, split_chapters_located_async,
@@ -162,4 +169,5 @@ from .aio import (
     cover_for_book_async, prepare_cover_image_async, download_cover_image_async, _img_fetch_async,
     _img_content_type_async, _is_image_url_async, _fetch_image_async, _download_image_async,
     prefetch_images_async, verify_image_links_async, download_images_async, save_images_async,
+    check_latest_async, download_update_async, prepare_replacement_async, launch_updater_async,
 )

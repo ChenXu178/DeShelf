@@ -21,6 +21,8 @@ import core
 import jzasync
 import os
 import queue
+import re
+import webbrowser
 from ..i18n import EN, MIT_TEXT, TEXTS, pick_lang
 from ..palette import (
     APP_CN, APP_EN, APP_VER, BG,
@@ -28,6 +30,9 @@ from ..palette import (
     FONT_S, INK, LINE, MUTED,
 )
 from ..uiutil import _center_win, px
+
+_URL_RE = re.compile(r'https?://[^\s<>"（）,，。；]+')
+
 
 class AppBase:
     """应用外壳：生命周期、共享状态与跨页面通用动作。
@@ -51,6 +56,8 @@ class AppBase:
         # 其它按钮，但两个试分按钮（试分章节 / 试分全部选中）要一起置灰，
         # 避免重复点击叠出两次切分、后完成的把先完成的结果覆盖掉。
         self._chap_trying = False
+        # 「检查更新」是否正在跑：与 busy 分开，检查期间导出/扫描照常可用
+        self._update_busy = False
         # 后台任务统一跑在这个事件循环线程上（见 jzasync.AsyncRunner）：
         # 扫描 / 清洗 / 分章 / 导出 / 插图联网都是协程，阻塞调用在线程池里做。
         self.runner = jzasync.get_runner()
@@ -105,6 +112,7 @@ class AppBase:
         self._status(root)
         self.poll()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._warn_update_status()
         d = self.dir_var.get()
         if d and os.path.isdir(d):
             if not self.out_var.get():
@@ -335,6 +343,47 @@ class AppBase:
         if not self.out_var.get() and self.dir_var.get():
             self.out_var.set(self.dir_var.get().rstrip("\\/") + self.S["out_suffix"])
 
+    def _insert_with_links(self, widget, text):
+        """写入只读 Text，并把 http(s) 链接标蓝加下划线、鼠标可点击。"""
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+        links = []
+        for i, m in enumerate(_URL_RE.finditer(text)):
+            tag = "url%d" % i
+            widget.tag_add(tag, "1.0 + %d chars" % m.start(),
+                           "1.0 + %d chars" % m.end())
+            widget.tag_configure(tag, foreground=BLUE, underline=True)
+            links.append((tag, m.group(0)))
+        widget._links = links
+        widget.configure(state="disabled")
+        self._bind_link_click(widget)
+
+    def _bind_link_click(self, widget):
+        def _hit(event):
+            index = "@%d,%d" % (event.x, event.y)
+            for tag, url in getattr(widget, "_links", ()):
+                try:
+                    if tag in widget.tag_names(index):
+                        return url
+                except tk.TclError:
+                    pass
+            return None
+
+        def _motion(event):
+            widget.configure(cursor="hand2" if _hit(event) else "")
+
+        def _click(event):
+            url = _hit(event)
+            if url:
+                try:
+                    webbrowser.open(url)
+                except Exception:      # noqa: BLE001 —— 浏览器打不开就忽略
+                    pass
+
+        widget.bind("<Motion>", _motion)
+        widget.bind("<Button-1>", _click)
+
     def show_text(self, title, body):
         S = self.S
         w = tk.Toplevel(self.root)
@@ -345,9 +394,24 @@ class AppBase:
                    command=w.destroy).pack(side="bottom", pady=px(8))
         t = tk.Text(w, wrap="word", font=FONT, padx=px(12), pady=px(10),
                     relief="flat", borderwidth=0, highlightthickness=0)
-        t.insert("1.0", body)
-        t.configure(state="disabled")
+        self._insert_with_links(t, body)
         t.pack(fill="both", expand=True, padx=px(6), pady=(px(6), 0))
+
+    def _warn_update_status(self):
+        """自动替换脚本把结果写在临时状态文件里；失败则下次启动时提示。"""
+        status = core.read_update_status()
+        launch = core.read_update_marker(core.launch_marker_path())
+        if not status and not launch:
+            return
+        core.clear_update_status()
+        core.clear_update_markers()
+        if status.startswith("OK"):
+            return
+        if status:
+            msg = self.S["upd_status_fail"].format(status[:400])
+        else:
+            msg = self.S["upd_launch_fail"].format(launch[:120])
+        messagebox.showwarning(self.S["upd_title"], msg)
 
     def show_about(self):
         """版权与许可：MIT 全文、署名要求、第三方组件、免责。
@@ -390,8 +454,7 @@ class AppBase:
         txt.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         txt.pack(side="left", fill="both", expand=True)
-        txt.insert("1.0", full)
-        txt.configure(state="disabled")
+        self._insert_with_links(txt, full)
 
     def _clip(self, text):
         self.root.clipboard_clear()

@@ -236,6 +236,7 @@ class LayoutMixin:
         hm.add_command(label=S["m_disclaimer"],
                        command=lambda: self.show_text(S["disclaimer_title"], S["disclaimer_text"]))
         hm.add_separator()
+        hm.add_command(label=S["m_check_update"], command=self.check_update)
         hm.add_command(label=S["m_about"], command=self.show_about)
         m.add_cascade(label=S["m_help"], menu=hm)
 

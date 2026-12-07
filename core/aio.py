@@ -8,7 +8,7 @@
 依赖
     依赖 core 内几乎全部业务模块与 tasks 的预算工具；被 jzui 层调用。
 公开符号
-    run_io、load_text_async、scan_file_async、file_md5_async、text_files_under_async、clean_text_async、split_chapters_async、split_chapters_located_async、write_text_async、write_text_crlf_async、load_index_async、save_index_async、load_config_async、save_config_async、load_rules_pack_async、save_rules_pack_async、save_txt_async、write_epub_async、write_clean_summary_async、make_cover_async、cover_for_book_async、prepare_cover_image_async、download_cover_image_async、prefetch_images_async、verify_image_links_async、download_images_async、save_images_async
+    run_io、load_text_async、scan_file_async、file_md5_async、text_files_under_async、clean_text_async、split_chapters_async、split_chapters_located_async、write_text_async、write_text_crlf_async、load_index_async、save_index_async、load_config_async、save_config_async、load_rules_pack_async、save_rules_pack_async、save_txt_async、write_epub_async、write_clean_summary_async、make_cover_async、cover_for_book_async、prepare_cover_image_async、download_cover_image_async、prefetch_images_async、verify_image_links_async、download_images_async、save_images_async、check_latest_async、download_update_async、prepare_replacement_async、launch_updater_async
 维护提示
     批内并发、批间串行的目的只有一个：日志与落盘编号仍按正文顺序，所以结果必须与同步版逐字一致（见 _test_async.py 的顺序比对）。
 """
@@ -40,6 +40,9 @@ from .store import (
 from .tasks import IMG_CONCURRENCY, _Gate, _past, _task_deadline, _task_state
 from .textio import file_md5, load_text, text_files_under
 from .theme import DEFAULT_THEME
+from .update import (
+    check_latest, download_update, launch_updater, prepare_replacement,
+)
 
 
 async def run_io(fn, *args, **kwargs):
@@ -391,3 +394,25 @@ async def download_images_async(text, dest_dir, timeout=IMG_DL_TIMEOUT, stats=No
 async def save_images_async(prefetch, text, dest_dir, stats=None):
     """save_images 的协程版：只有写盘，整段丢线程池，编号顺序与同步版一致。"""
     return await run_io(save_images, prefetch, text, dest_dir, stats)
+
+
+async def check_latest_async(current_version=None):
+    """检查最新发布信息：API → Atom 兜底，整段联网丢线程池。"""
+    if current_version is None:
+        return await run_io(check_latest)
+    return await run_io(check_latest, current_version)
+
+
+async def download_update_async(url, digest="", progress=None):
+    """下载更新包；progress 由下载线程调用，不得在其中碰 tk 控件。"""
+    return await run_io(download_update, url, digest, None, progress)
+
+
+async def prepare_replacement_async(package, target=None, pids=None):
+    """生成「等本进程退出 → 覆盖 EXE → 重启」的替换脚本。"""
+    return await run_io(prepare_replacement, package, target, pids)
+
+
+async def launch_updater_async(script):
+    """脱离主进程启动替换脚本。"""
+    return await run_io(launch_updater, script)

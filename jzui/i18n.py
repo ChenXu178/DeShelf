@@ -181,6 +181,13 @@ DISC_ZH = """免责声明
 只有你主动勾选「插图链接校验」「下载插图链接」，或使用「下载网络封面」时，
 程序才会按你给出的链接联网取回插图信息或图片本身，且只保存在你自己的电脑上。
 
+本项目为二次修改与分发版本：当前维护者 / 分发者为 ChenXu178，
+项目主页 https://github.com/ChenXu178/DeShelf ；
+原项目由原始作者「永远的兰兰 (Lanlan Eternal)」创作于
+https://github.com/podcatcher962/DeShelf ，原版权归原作者所有。
+原始作者与当前维护者 / 分发者身份不同；原作者不对本分支的修改与行为负责，
+本分支的问题由当前维护者 / 分发者处理。
+
 用户应确保其处理的文件拥有合法来源并仅用于个人学习研究，
 因使用本工具产生的任何版权或法律问题，由使用者自行承担。
 
@@ -198,6 +205,15 @@ Network access happens solely when you tick “Verify illustration links” or
 “Download illustration links”, or use “Download cover from URL” — it then
 fetches image info or the images themselves and keeps them on your computer.
 
+This project is a modified and redistributed fork. The current maintainer and
+distributor is ChenXu178, and the project homepage is
+https://github.com/ChenXu178/DeShelf . The original project was created by the
+original author Lanlan Eternal at https://github.com/podcatcher962/DeShelf ,
+and its copyright remains with the original author. The original author and the
+current maintainer / distributor are distinct parties: the original author is
+not responsible for the modifications or behaviour of this fork; issues with
+this fork are handled by the current maintainer / distributor.
+
 Users are responsible for ensuring the files they process have a legal
 source and are used for personal study only. Any copyright or legal issue
 arising from the use of this tool is the sole responsibility of the user.
@@ -214,13 +230,21 @@ ABOUT_ZH = """版权与许可 · Copyright & License
 正文与文件只在本机处理、不上传；仅在你勾选插图校验 / 下载插图，
 或使用「下载网络封面」时，才按你给出的链接联网取图。
 
-【作者与署名】
-© 2026 永远的兰兰 (Lanlan Eternal)
-https://github.com/podcatcher962/DeShelf
+【项目与作者】
+当前项目：卷帙 DeShelf（二次修改与分发版本）
+当前维护者 / 分发者：ChenXu178
+项目主页：https://github.com/ChenXu178/DeShelf
+
+原项目 / 原始作者：
+卷帙 DeShelf © 2026 永远的兰兰 (Lanlan Eternal)
+原仓库：https://github.com/podcatcher962/DeShelf
+本项目基于原项目进行二次修改与分发。原始作者只创作并保留原项目版权，
+不参与本分支的修改、维护与支持；本分支的问题由当前维护者 / 分发者负责。
+按 MIT 许可要求，原项目的版权声明与许可文本在下方完整保留。
 
 【开源许可：MIT License】
 本软件以 MIT 许可发布。任何人均可免费使用、复制、修改、合并、发布、再授权
-乃至销售本软件的副本，包括商业用途；不用付费，也不用事先告知作者。
+乃至销售本软件的副本，包括商业用途；不用付费，也不用事先告知原作者或当前维护者。
 
 MIT 只有一条硬性条件——保留作者署名：
 · 任何副本或实质性部分中，必须保留版权声明与完整的 MIT 许可文本
@@ -232,7 +256,9 @@ MIT 只有一条硬性条件——保留作者署名：
   保留本署名与 MIT 许可全文。
 
 引用或推荐时建议注明：
-卷帙 DeShelf © 2026 永远的兰兰 (Lanlan Eternal)，MIT License。
+当前分支由 ChenXu178 修改与分发（https://github.com/ChenXu178/DeShelf）；
+原项目卷帙 DeShelf © 2026 永远的兰兰 (Lanlan Eternal)，MIT License
+（https://github.com/podcatcher962/DeShelf）。
 
 【第三方组件】
 运行时（随 EXE 一并打包）：
@@ -269,14 +295,25 @@ Text and files are processed on your machine and never uploaded; the network
 is used only for opted-in illustration verification / download or
 “Download cover from URL”.
 
-[ Author & attribution ]
-© 2026 Lanlan Eternal
-https://github.com/podcatcher962/DeShelf
+[ Project & attribution ]
+Current project: DeShelf (a modified and redistributed fork)
+Current maintainer / distributor: ChenXu178
+Project homepage: https://github.com/ChenXu178/DeShelf
+
+Original project / original author:
+DeShelf © 2026 Lanlan Eternal
+Original repository: https://github.com/podcatcher962/DeShelf
+This project is a modified and redistributed version of the original project.
+The original author created the original work and retains its copyright, but
+does not maintain or support this fork; issues with this fork are the
+responsibility of the current maintainer / distributor. The original copyright
+notice and license text are kept in full below, as required by the MIT License.
 
 [ License: MIT ]
 This software is released under the MIT License. Anyone may use, copy, modify,
 merge, publish, sublicense and/or sell copies of it — including commercially —
-free of charge and without asking the author first.
+free of charge and without asking the original author or the current maintainer
+first.
 
 MIT has exactly one hard requirement: keep the author's attribution.
 · Every copy, or substantial portion of the Software, must retain the copyright
@@ -288,7 +325,9 @@ MIT has exactly one hard requirement: keep the author's attribution.
 · When redistributing (including bundling it into your own product), keep this
   attribution and the MIT text in the About screen or the bundled docs.
 
-Suggested credit: DeShelf © 2026 Lanlan Eternal, MIT License.
+Suggested credit: This fork is modified and distributed by ChenXu178
+(https://github.com/ChenXu178/DeShelf); original project DeShelf © 2026
+Lanlan Eternal, MIT License (https://github.com/podcatcher962/DeShelf).
 
 [ Third-party components ]
 Runtime (bundled into the EXE):
@@ -354,6 +393,7 @@ TEXTS = {
         "m_sel_all": "全选", "m_sel_none": "全不选", "m_invert": "反选",
         "m_sel_dup": "只选重复文件", "m_export_csv": "导出书单 CSV",
         "m_usage": "使用说明", "m_disclaimer": "免责声明", "m_about": "关于",
+        "m_check_update": "检查更新",
         "lang_busy": "正在处理中",
         "lang_busy_msg": "请等待当前任务完成后再切换语言。",
         # 顶部栏
@@ -679,14 +719,41 @@ TEXTS = {
         # 关于 / 帮助
         "about_title": "关于 %s %s",
         "about_what": "本地文本整理工具：扫描 · 清洗 · 分章 · 导出\n"
-                      "文件只在本机处理、不上传；仅在你勾选插图校验 / 下载插图时联网取图。",
-        "about_repo": "GitHub 主页 / 查看最新版：\nhttps://github.com/ChenXu178/DeShelf/releases",
+                      "文件只在本机处理、不上传；仅在你勾选插图校验 / 下载插图时联网取图。\n"
+                      "当前分支由 ChenXu178 基于 podcatcher962/DeShelf 二次修改与分发。",
+        "about_repo": "项目主页（当前维护者 / 分发者 ChenXu178）：\n"
+                      "https://github.com/ChenXu178/DeShelf\n"
+                      "原项目（原始作者 永远的兰兰 / Lanlan Eternal）：\n"
+                      "https://github.com/podcatcher962/DeShelf\n"
+                      "查看最新版：\n"
+                      "https://github.com/ChenXu178/DeShelf/releases",
         "usage_title": "使用说明", "disclaimer_title": "免责声明",
         "help_text": HELP_ZH, "disclaimer_text": DISC_ZH,
         "about_win": "版权与许可",
         "about_sub": "本地处理 · 扫描 · 清洗 · 分章 · 导出 · 可选联网取图",
         "about_body": ABOUT_ZH,
         "b_copy_about": "复制说明全文", "b_copy_mit": "复制 MIT 全文",
+        # 检查更新
+        "upd_title": "检查更新",
+        "upd_checking": "正在检查更新…",
+        "upd_check_fail": "检查更新失败：{0}",
+        "upd_no_update": "当前已是最新版本（{0}）。",
+        "upd_bad_version": "无法识别的版本号：{0}",
+        "upd_found_title": "发现新版本 {0}",
+        "upd_current": "当前版本：{0}",
+        "upd_latest": "最新版本：{0}",
+        "upd_notes": "更新内容：",
+        "upd_api_hint": "点击「确定」下载更新包，程序将自动替换并重启。",
+        "upd_atom_hint": "API 暂时不可用，已通过备用通道检测；点击「确定」将打开发布页面手动下载。",
+        "upd_downloading": "正在下载更新包…",
+        "upd_restarting": "下载完成，正在替换并重启…",
+        "upd_progress": "更新包下载：{0}%",
+        "upd_download_fail": "下载更新失败：{0}",
+        "upd_prepare_fail": "准备更新失败：{0}",
+        "upd_source_mode": "源码运行模式不支持自动替换主程序，已打开发布页面供手动下载。",
+        "upd_open_fail": "无法打开发布页面：{0}",
+        "upd_status_fail": "上次自动更新未完成：\n{0}\n\n请到发布页手动下载安装：\nhttps://github.com/ChenXu178/DeShelf/releases",
+        "upd_launch_fail": "上次下载完成后，替换脚本未能自动启动（{0}）。\n\n请到发布页手动下载安装：\nhttps://github.com/ChenXu178/DeShelf/releases",
         # 右键菜单
         "m_open_loc": "打开文件位置", "m_open_note": "用记事本打开",
         "m_copy_path": "复制完整路径",
@@ -710,6 +777,7 @@ TEXTS = {
         "m_sel_all": "Select all", "m_sel_none": "Select none", "m_invert": "Invert",
         "m_sel_dup": "Select duplicates only", "m_export_csv": "Export list as CSV",
         "m_usage": "User guide", "m_disclaimer": "Disclaimer", "m_about": "About",
+        "m_check_update": "Check for updates",
         "lang_busy": "Busy",
         "lang_busy_msg": "Please wait for the current task to finish before switching language.",
         "lib_dir": "Library folder:", "browse": "Browse…", "scan": "Scan",
@@ -1032,14 +1100,49 @@ TEXTS = {
         "about_title": "About %s %s",
         "about_what": "A local TXT organizer: scan · clean · split · export\n"
                       "Files never leave your computer; the network is used only "
-                      "for opt-in illustration check / download.",
-        "about_repo": "GitHub homepage / latest release:\nhttps://github.com/ChenXu178/DeShelf/releases",
+                      "for opt-in illustration check / download.\n"
+                      "This fork is modified and distributed by ChenXu178, "
+                      "based on podcatcher962/DeShelf.",
+        "about_repo": "Project homepage (current maintainer / distributor ChenXu178):\n"
+                      "https://github.com/ChenXu178/DeShelf\n"
+                      "Original project (original author Lanlan Eternal):\n"
+                      "https://github.com/podcatcher962/DeShelf\n"
+                      "Latest release:\n"
+                      "https://github.com/ChenXu178/DeShelf/releases",
         "usage_title": "User Guide", "disclaimer_title": "Disclaimer",
         "help_text": HELP_EN, "disclaimer_text": DISC_EN,
         "about_win": "Copyright & License",
         "about_sub": "Local by default · scan · clean · split · export · opt-in image download",
         "about_body": ABOUT_EN,
         "b_copy_about": "Copy the full text", "b_copy_mit": "Copy the MIT text",
+        # Update check
+        "upd_title": "Check for updates",
+        "upd_checking": "Checking for updates…",
+        "upd_check_fail": "Update check failed: {0}",
+        "upd_no_update": "You are up to date ({0}).",
+        "upd_bad_version": "Unrecognized version: {0}",
+        "upd_found_title": "New version {0} available",
+        "upd_current": "Current version: {0}",
+        "upd_latest": "Latest version: {0}",
+        "upd_notes": "Release notes:",
+        "upd_api_hint": "Click OK to download the update; the app will replace itself and restart.",
+        "upd_atom_hint": "The API is unavailable, so the fallback channel was used. "
+                         "Click OK to open the release page and download manually.",
+        "upd_downloading": "Downloading the update…",
+        "upd_restarting": "Download complete — replacing and restarting…",
+        "upd_progress": "Downloading update: {0}%",
+        "upd_download_fail": "Failed to download the update: {0}",
+        "upd_prepare_fail": "Failed to prepare the update: {0}",
+        "upd_source_mode": "Automatic replacement is unavailable in source mode. "
+                           "The release page has been opened for a manual download.",
+        "upd_open_fail": "Could not open the release page: {0}",
+        "upd_status_fail": "The last automatic update did not finish:\n{0}\n\n"
+                           "Please download and install manually from:\n"
+                           "https://github.com/ChenXu178/DeShelf/releases",
+        "upd_launch_fail": "The replacement script could not be started after "
+                           "the last download ({0}).\n\n"
+                           "Please download and install manually from:\n"
+                           "https://github.com/ChenXu178/DeShelf/releases",
         "m_open_loc": "Open file location", "m_open_note": "Open with Notepad",
         "m_copy_path": "Copy full path",
         "m_remove_book": "Remove from list (file kept)",
