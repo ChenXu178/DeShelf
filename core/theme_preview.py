@@ -6,7 +6,8 @@
 不负责
     不解析主题 CSS（用 core.theme）、不画封面。
 依赖
-    依赖 core.theme 的视口常量；html2image 为延迟导入的可选依赖。
+    依赖 core.theme 的视口常量、core.export.epub 的章节标题结构；
+    html2image 为延迟导入的可选依赖。
 公开符号
     clamp_ppi、theme_viewport、theme_preview_html、NoBrowser、RenderFailed、make_renderer、render_png、render_theme_thumb
 维护提示
@@ -18,6 +19,7 @@ import html
 import os
 import shutil
 import tempfile
+from .export.epub import _chapter_heading_html
 from .theme import (
     CSS_DPI, THEME_PPI_MAX, THEME_PPI_MIN, THEME_PREVIEW_PPI,
     THEME_PREVIEW_SIZE, theme_thumb_path,
@@ -106,11 +108,12 @@ def theme_preview_html(css, width, full=False):
         "  <style>\n%s\n%s\n  </style>\n"
         "</head>\n"
         "<body>\n"
-        "  <h2>第一章 山雨</h2>\n"
+        "  %s\n"
         "%s\n"
         "</body>\n"
         "</html>\n"
-    ) % (css, fix, _PREVIEW_BODY_LONG if full else _PREVIEW_BODY)
+    ) % (css, fix, _chapter_heading_html("第一章 山雨"),
+         _PREVIEW_BODY_LONG if full else _PREVIEW_BODY)
 
 
 class NoBrowser(Exception):

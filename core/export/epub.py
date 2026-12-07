@@ -6,7 +6,8 @@
 不负责
     不画封面（用 core.cover）、不校验章节层级（用 chapters.check）。
 依赖
-    依赖 chapters.check 的目录节点、images.links 的 image_key、core.base._esc 转义。
+    依赖 chapters.check 的目录节点、chapters.numbering 的 chapter_number_spans、
+    images.links 的 image_key、core.base._esc 转义。
 公开符号
     CONTAINER、write_epub
 维护提示
@@ -18,8 +19,9 @@ import re
 import time
 import uuid
 import zipfile
-from ..base import _esc, _esc_attr
+from ..base import _LITERAL_ESC, _esc, _esc_attr
 from ..chapters.check import _nav_list, _ncx_points, chapter_toc_nodes
+from ..chapters.numbering import chapter_number_spans
 from ..cleaning.para import _slim
 from ..cleaning.rules import HTML_TAG_RE, URL_BODY_RE, URL_RE
 from ..images.codec import image_mime
@@ -150,6 +152,26 @@ _EPUB_LABEL = {
     "zh": {"empty": "（本章无正文）"},
     "en": {"empty": "(No text in this chapter)"},
 }
+
+
+def _chapter_heading_html(title):
+    """章节标题渲染成 h2：序号与标题文本各占一个 span，供主题单独设置样式。
+
+    序号位置取自 chapter_number_spans；一行多级序号（「第一部 第二卷 第三章」）
+    整段算序号，剩余文字算标题。没有序号或只有序号没有标题文字时只输出一个
+    span，老主题的单行显示方式不会因此改变。
+    """
+    s = _LITERAL_ESC.sub("", title or "").strip()
+    spans = chapter_number_spans(s)
+    if not spans:
+        return '<h2><span class="chapter-title">%s</span></h2>' % _esc(s)
+    start, end = spans[0][0], spans[-1][1]
+    number = s[start:end].strip()
+    text = (s[:start] + s[end:]).strip()
+    if not text:
+        return '<h2><span class="chapter-number">%s</span></h2>' % _esc(number)
+    return ('<h2><span class="chapter-number">%s</span>'
+            '<span class="chapter-title">%s</span></h2>') % (_esc(number), _esc(text))
 
 
 def write_epub(path, title, author, chapters, cover=None, theme=DEFAULT_THEME,
@@ -316,7 +338,7 @@ def write_epub(path, title, author, chapters, cover=None, theme=DEFAULT_THEME,
                 "<head>\n  <meta charset=\"utf-8\"/>\n"
                 "  <title>%s</title>\n"
                 '  <link rel="stylesheet" type="text/css" href="style.css"/>\n'
-                "</head>\n<body>\n  <h2>%s</h2>\n%s\n</body>\n</html>\n"
-            ) % (_esc(ctitle), _esc(ctitle), html_body)
+                "</head>\n<body>\n  %s\n%s\n</body>\n</html>\n"
+            ) % (_esc(ctitle), _chapter_heading_html(ctitle), html_body)
             z.writestr("OEBPS/c%04d.xhtml" % i, page, zipfile.ZIP_DEFLATED)
     return path

@@ -31,6 +31,27 @@ h2 {
 
 h2::before,
 h2::after {
+  content: none;
+}
+
+h2 .chapter-number {
+  display: block;
+  font-size: 0.78em;
+  line-height: 1.4;
+  text-align: center;
+}
+
+h2 .chapter-number::before,
+h2 .chapter-number::after {
+  content: none;
+}
+
+h2 .chapter-title {
+  display: block;
+}
+
+h2 .chapter-title::before,
+h2 .chapter-title::after {
   content: "◆";
   display: inline-block;
   margin: 0 0.7em;
