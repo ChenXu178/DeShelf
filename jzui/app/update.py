@@ -23,7 +23,7 @@ from tkinter import messagebox, ttk
 
 import core
 
-from ..palette import APP_VER, BG, CARD, FONT, FONT_B, INK, LINE, MUTED
+from ..palette import APP_VER, BG, CARD, FONT, FONT_B, FIELD, INK, LINE, MUTED
 from ..uiutil import _center_win, px
 
 
@@ -98,7 +98,7 @@ class UpdateMixin:
 
         body = tk.Frame(w, bg=BG)
         body.pack(fill="both", expand=True, padx=px(10))
-        txt = tk.Text(body, wrap="word", font=FONT, bg="#FFFFFF", fg=INK,
+        txt = tk.Text(body, wrap="word", font=FONT, bg=FIELD, fg=INK,
                       relief="flat", borderwidth=0, highlightthickness=1,
                       highlightbackground=LINE, padx=px(12), pady=px(10),
                       spacing3=px(2))

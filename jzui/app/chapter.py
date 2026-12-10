@@ -23,7 +23,7 @@ import os
 from ..chapter_reader import ChapterReader
 from ..cover_picker import _chap_protect, _join_blocks, _manual_rec, _remap_del
 from ..i18n import ZH
-from ..palette import BG, CARD, FONT_S, INK, LINE, MUTED
+from ..palette import BG, CARD, FONT_S, INK, LINE, MUTED, menu_kwargs
 from ..uiutil import _center_win, px
 
 class ChapterMixin:
@@ -855,7 +855,7 @@ class ChapterMixin:
         idx = (getattr(self, "_chap_row_index", None) or {}).get(row)
         if not b or not title or idx is None:
             return
-        m = tk.Menu(self.root, tearoff=0)
+        m = tk.Menu(self.root, tearoff=0, **menu_kwargs())
         m.add_command(label=S["m_chap_del"],
                       command=lambda: self.del_chapter(b, idx, title))
         if b.get("chap_del"):

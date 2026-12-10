@@ -387,7 +387,12 @@ TEXTS = {
     ZH: {
         # 窗口 / 菜单
         "w_title": "%s %s %s",
-        "m_file": "文件", "m_lib": "书库", "m_lang": "语言 Language", "m_help": "帮助",
+        "m_file": "文件", "m_lib": "书库", "m_view": "显示", "m_lang": "语言 Language",
+        "m_theme": "主题", "theme_auto": "自动", "theme_light": "浅色", "theme_dark": "深色",
+        "m_help": "帮助",
+        "theme_busy": "正在处理中",
+        "theme_busy_msg": "请等待当前任务完成后再切换主题。",
+        "log_theme_changed": "显示主题已切换：{0}",
         "m_pick_dir": "选择目录…", "m_rescan": "重新扫描",
         "m_rescan_fresh": "重新扫描（忽略缓存）", "m_quit": "退出",
         "m_sel_all": "全选", "m_sel_none": "全不选", "m_invert": "反选",
@@ -771,7 +776,12 @@ TEXTS = {
     },
     EN: {
         "w_title": "%s %s %s",
-        "m_file": "File", "m_lib": "Library", "m_lang": "Language 语言", "m_help": "Help",
+        "m_file": "File", "m_lib": "Library", "m_view": "View", "m_lang": "Language 语言",
+        "m_theme": "Theme", "theme_auto": "Auto", "theme_light": "Light", "theme_dark": "Dark",
+        "m_help": "Help",
+        "theme_busy": "Busy",
+        "theme_busy_msg": "Please wait for the current task to finish before changing the theme.",
+        "log_theme_changed": "Display theme changed: {0}",
         "m_pick_dir": "Choose folder…", "m_rescan": "Rescan",
         "m_rescan_fresh": "Rescan (ignore cache)", "m_quit": "Exit",
         "m_sel_all": "Select all", "m_sel_none": "Select none", "m_invert": "Invert",

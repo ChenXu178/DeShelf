@@ -22,7 +22,7 @@ import os
 import subprocess
 import time
 from ..i18n import fmt_count
-from ..palette import BG, FONT, FONT_S, MUTED
+from ..palette import BG, FONT, FONT_S, MUTED, menu_kwargs
 from ..uiutil import _SCALE, _center_win, px
 from collections import Counter
 
@@ -154,7 +154,7 @@ class LibraryMixin:
             return
         self.tv.selection_set(row)
         b = self.books[int(row)]
-        m = tk.Menu(self.root, tearoff=0)
+        m = tk.Menu(self.root, tearoff=0, **menu_kwargs())
         m.add_command(label=S["m_open_loc"],
                       command=lambda: self.open_folder(b["path"]))
         m.add_command(label=S["m_open_note"],

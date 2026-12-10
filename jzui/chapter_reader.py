@@ -19,7 +19,10 @@ import bisect
 import os
 import re
 from .i18n import TEXTS, ZH
-from .palette import BG, BLUE, CARD, FONT, FONT_B, FONT_S, INK, LINE, MONO, MUTED, RED
+from .palette import (
+    BG, BLUE, CARD, FIELD, FONT, FONT_B, FONT_S, HIT_BG, HIT_CUR_BG, INK,
+    LINE, MONO, MUTED, RED, ROW_NUM, SELECT_BG,
+)
 from .uiutil import _SCALE, _center_win, px
 
 CHAP_VIEW_CHUNK = 600   # 每次续载多少行
@@ -34,10 +37,10 @@ CHAP_VIEW_EDGE = 0.01   # 距顶/底多近就触发续载（占当前已载入�
 CHAP_FIND_MAX = 5000
 
 
-CHAP_HIT_BG = "#FFEFB8"    # 全部匹配：淡黄底，正文照常能读
+CHAP_HIT_BG = HIT_BG        # 全部匹配：淡黄底，正文照常能读
 
 
-CHAP_HIT_CUR_BG = "#FFC24D"  # 当前匹配：橙底，与其它匹配一眼分得开
+CHAP_HIT_CUR_BG = HIT_CUR_BG  # 当前匹配：橙底，与其它匹配一眼分得开
 
 
 def _short_err(e):
@@ -156,19 +159,19 @@ class ChapterReader:
         body = ttk.Frame(win)
         body.pack(fill="both", expand=True, padx=px(10), pady=(0, px(4)))
         # 正文一律同一套字体/行距，不做标题加粗、不加段间距：原文什么样就显示什么样
-        self.txt = tk.Text(body, wrap="word", font=FONT, bg="#FFFFFF", fg=INK,
+        self.txt = tk.Text(body, wrap="word", font=FONT, bg=FIELD, fg=INK,
                            relief="flat", borderwidth=0, highlightthickness=1,
                            highlightbackground=LINE, highlightcolor=BLUE,
                            insertwidth=0, cursor="arrow", padx=px(8), pady=px(6),
                            height=10, width=40)
         # 行号列（灰、等宽）：折行后第二行起用 lmargin2 缩进，看起来仍是「一列」
-        self.txt.tag_configure("num", foreground="#A8ADB4", font=MONO)
+        self.txt.tag_configure("num", foreground=ROW_NUM, font=MONO)
         self.txt.tag_configure("body", lmargin2=px(52))
         # 章节标题行只换字体/颜色做高亮：不加 spacing，段间距仍与原文一致
         self.txt.tag_configure("title", font=FONT_B, foreground=BLUE)
         # 行选中：只设底色。用内置 sel 标记会触发 Tk 反复重排文本（每点一次
         # 总高度都在涨、画面慢慢漂），自定义 tag 没有这个毛病
-        self.txt.tag_configure("rowsel", background="#D8E4F2")
+        self.txt.tag_configure("rowsel", background=SELECT_BG)
         # 搜索命中：只铺底色、不动字体，正文本身仍按原样读。
         # 先配 "hit"（全部匹配）再配 "hitcur"（当前匹配）：后配置的优先级更高，
         # 所以当前那一处会稳稳盖在其它匹配（以及行选中底色）之上。

@@ -8,9 +8,9 @@
 依赖
     只依赖标准库与 tkinter；被界面各模块使用。
 公开符号
-    px、safe_name
+    px、safe_name、apply_theme_defaults、apply_window_theme、apply_theme_to_toplevels、install_titlebar_theme
 维护提示
-    _SCALE 是模块级可变全局（由 _init_metrics 按屏幕 DPI 写入一次，px() 全程读它）；_set_dpi_aware 必须在创建 Tk 根窗口之前调用，否则 Windows 上会得到模糊的位图缩放。
+    _SCALE 是模块级可变全局（由 _init_metrics 按屏幕 DPI 写入一次，px() 全程读它）；_set_dpi_aware 必须在创建 Tk 根窗口之前调用，否则 Windows 上会得到模糊的位图缩放。标题栏深色由 DWM 属性控制，与 ttk 色板无关，切主题时要重新应用。
 """
 
 import tkinter as tk
@@ -19,6 +19,152 @@ try:
     import ctypes
 except ImportError:  # 非 Windows / 精简解释器：DPI 调用自动降级
     ctypes = None
+
+
+_TITLEBAR_PATCHED = False
+
+
+def apply_theme_defaults(root):
+    """把当前主题写进 Tk option 数据库，让新建控件「出生即深色」。
+
+    很多弹窗在 configure(bg=...) 之前就已经把控件建出来；如果只靠逐个控件
+    事后设色，隐藏窗口一旦被 update_idletasks 提前映射，就会露出一帧系统
+    默认白底。option 数据库是全局默认值，覆盖 Toplevel/Frame/Label/Text/
+    Entry/Canvas/Menu/Scrollbar 等全部原生控件；ttk 控件仍由 Style 管理。
+    """
+    from .palette import (
+        BG, BLUE, BTN_BG, CARD, DISABLED_FG, FIELD, INK, LINE, MUTED, ON_GO,
+        SCROLL_BG, SELECT_BG, TROUGH,
+    )
+
+    defaults = {
+        "*Toplevel.background": BG,
+        "*Frame.background": BG,
+        "*Label.background": BG,
+        "*Label.foreground": INK,
+        "*Canvas.background": BG,
+        "*Text.background": FIELD,
+        "*Text.foreground": INK,
+        "*Entry.background": FIELD,
+        "*Entry.foreground": INK,
+        "*Spinbox.background": FIELD,
+        "*Spinbox.foreground": INK,
+        "*Listbox.background": FIELD,
+        "*Listbox.foreground": INK,
+        "*Listbox.selectBackground": SELECT_BG,
+        "*Listbox.selectForeground": INK,
+        "*Menu.background": CARD,
+        "*Menu.foreground": INK,
+        "*Menu.activeBackground": BLUE,
+        "*Menu.activeForeground": ON_GO,
+        "*Menu.disabledForeground": MUTED,
+        "*Menu.selectColor": BLUE,
+        "*Button.background": BTN_BG,
+        "*Button.foreground": INK,
+        "*Button.activeBackground": BTN_BG,
+        "*Button.activeForeground": INK,
+        "*Button.disabledForeground": DISABLED_FG,
+        "*Checkbutton.background": BG,
+        "*Checkbutton.foreground": INK,
+        "*Radiobutton.background": BG,
+        "*Radiobutton.foreground": INK,
+        "*Radiobutton.selectColor": BLUE,
+        "*Scrollbar.background": SCROLL_BG,
+        "*Scrollbar.troughColor": TROUGH,
+        "*Scrollbar.activeBackground": SCROLL_BG,
+        "*Separator.background": LINE,
+    }
+    try:
+        root.option_clear()
+    except tk.TclError:
+        pass
+    for pattern, color in defaults.items():
+        try:
+            root.option_add(pattern, str(color))
+        except tk.TclError:
+            pass
+
+
+def apply_window_theme(win, dark):
+    """把窗口原生标题栏切成深色/浅色（Windows 10 1809+ 的 DWM 属性）。
+
+    Tk 画不了标题栏，只能交给 DWM；属性 20 是 Win10 1903+ 的正式值，
+    19 是 1809 的旧值。两者都失败就保持系统默认，绝不让界面因主题切换崩掉。
+    """
+    if ctypes is None or os.name != "nt":
+        return
+    try:
+        hwnd = int(win.winfo_id())
+        # Tk 在 Windows 上给的可能是内部子窗口句柄，DWM 只认最外层根窗口。
+        get_ancestor = ctypes.windll.user32.GetAncestor
+        get_ancestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        get_ancestor.restype = ctypes.c_void_p
+        ancestor = get_ancestor(ctypes.c_void_p(hwnd), 2)  # GA_ROOT
+        if ancestor:
+            hwnd = int(ancestor)
+    except Exception:
+        return
+    try:
+        fn = ctypes.windll.dwmapi.DwmSetWindowAttribute
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_uint,
+                       ctypes.c_void_p, ctypes.c_uint]
+        fn.restype = ctypes.c_long
+        value = ctypes.c_int(1 if dark else 0)
+        for attr in (20, 19):  # 20: 1903+；19: 1809 早期版本
+            if fn(ctypes.c_void_p(hwnd), attr, ctypes.byref(value),
+                  ctypes.sizeof(value)) == 0:
+                break
+    except Exception:
+        pass
+
+
+def apply_theme_to_toplevels(root, dark):
+    """重建主界面后，把所有仍开着的弹窗标题栏一起刷成新主题。"""
+    def _walk(w):
+        if isinstance(w, tk.Toplevel):
+            apply_window_theme(w, dark)
+        for child in w.winfo_children():
+            _walk(child)
+
+    try:
+        _walk(root)
+    except Exception:
+        pass
+
+
+def install_titlebar_theme():
+    """之后创建的 Toplevel 自动套用当前主题标题栏；重复调用无副作用。"""
+    global _TITLEBAR_PATCHED
+    if _TITLEBAR_PATCHED:
+        return
+    original = tk.Toplevel.__init__
+
+    def _themed_init(self, *args, **kw):
+        original(self, *args, **kw)
+
+        def _on_map(_event=None):
+            try:
+                from .palette import THEME_DARK, current_theme
+                apply_window_theme(self, current_theme() == THEME_DARK)
+            except Exception:
+                pass
+
+        self.bind("<Map>", _on_map, add="+")
+        try:
+            # 先藏起来再设置 DWM 属性：否则窗口会先按系统浅色画一帧标题栏，
+            # 再被我们刷成深色，看到的就是「先白后深」的闪烁。
+            self.withdraw()
+            self.update_idletasks()
+            _on_map()
+            # after(1) 是定时器而不是 idle：调用方中途的 update_idletasks()
+            # 不会提前把窗口放出来；等它建完控件、geometry 落定再显示。
+            self.after(1, self.deiconify)
+        except Exception:
+            pass
+
+    tk.Toplevel.__init__ = _themed_init
+    _TITLEBAR_PATCHED = True
+
 
 def safe_name(s, maxlen=60, fallback="未命名"):
     s = (s or "").strip()

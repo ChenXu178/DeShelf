@@ -16,8 +16,12 @@
 import tkinter as tk
 import core
 import os
+from . import palette as pal
+from .palette import THEME_DARK
 from .app import App
-from .uiutil import _center_win, _init_metrics, _set_dpi_aware
+from .uiutil import (
+    _center_win, _init_metrics, _set_dpi_aware, apply_window_theme,
+)
 
 def _boot(root):
     App(root)
@@ -54,4 +58,5 @@ def main():
     _init_metrics(root)  # 必须在任何控件/画布创建之前
     _boot(root)  # 直接进入主界面：不再有开屏等待
     root.deiconify()  # 建完再露面：首次显示即为最终居中位置
+    apply_window_theme(root, pal.current_theme() == THEME_DARK)  # 映射后再刷一次
     root.mainloop()

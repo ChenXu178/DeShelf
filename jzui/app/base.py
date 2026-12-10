@@ -23,13 +23,19 @@ import os
 import queue
 import re
 import webbrowser
+from ..dialog import install_themed_messagebox
 from ..i18n import EN, MIT_TEXT, TEXTS, pick_lang
+from .. import palette as pal
 from ..palette import (
     APP_CN, APP_EN, APP_VER, BG,
     BLUE, CARD, FONT, FONT_B,
-    FONT_S, INK, LINE, MUTED,
+    FONT_S, FIELD, INK, LINE, MUTED,
+    THEME_AUTO, THEME_DARK, THEME_LIGHT,
 )
-from ..uiutil import _center_win, px
+from ..uiutil import (
+    _center_win, apply_theme_defaults, apply_theme_to_toplevels,
+    apply_window_theme, install_titlebar_theme, px,
+)
 
 _URL_RE = re.compile(r'https?://[^\s<>"（）,，。；]+')
 
@@ -67,6 +73,12 @@ class AppBase:
         self.cfg = core.load_config()
         self.lang = pick_lang()
         self.S = TEXTS[self.lang]
+        # 界面主题偏好：auto 跟随 Windows 应用模式，读不到时由 palette 回退浅色。
+        # 与 EPUB 版面主题（self.theme_id）是两回事，别混用。
+        self.ui_theme = self.cfg.get("ui_theme")
+        if self.ui_theme not in (THEME_AUTO, THEME_LIGHT, THEME_DARK):
+            self.ui_theme = THEME_AUTO
+        pal.apply_theme(self.ui_theme)
         # 主题按钮：宽度固定，名字长了按宽度加省略号（见 _fit_theme_btn）
         self._theme_text = ""        # 当前主题的完整名字
         self._btn_font = None        # 量文字宽度用的字体（懒加载）
@@ -104,6 +116,10 @@ class AppBase:
         root.geometry("%dx%d" % (px(1080), px(760)))
         root.minsize(px(900), px(620))
         root.configure(bg=BG)
+        apply_theme_defaults(root)  # 新控件出生即当前主题，杜绝首帧白底
+        install_titlebar_theme()  # 之后所有 Toplevel 自动跟随当前主题
+        install_themed_messagebox()  # 提示/错误/确认框也走主题化窗口
+        apply_window_theme(root, pal.current_theme() == THEME_DARK)
         self._style()
         self._menu()
         self._top(root)
@@ -111,6 +127,7 @@ class AppBase:
         self._log(root)
         self._status(root)
         self.poll()
+        self._watch_system_theme()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._warn_update_status()
         d = self.dir_var.get()
@@ -265,13 +282,8 @@ class AppBase:
         self.cancel = True
         self.status_var.set(self.S["stopping"])
 
-    def switch_lang(self, lang):
-        """窗口内即时切换语言：就地销毁并重建全部界面控件（数据留在 self.books）。"""
-        if lang == self.lang:
-            return
-        if self.busy:
-            messagebox.showinfo(self.S["lang_busy"], self.S["lang_busy_msg"])
-            return
+    def _rebuild_ui(self):
+        """销毁并重建主界面：语言 / 主题切换共用，保留日志、页签与全部变量状态。"""
         try:
             cur_tab = self.nb.index(self.nb.select())
         except Exception:
@@ -283,13 +295,13 @@ class AppBase:
             pass
         for w in self.root.winfo_children():
             w.destroy()
-        # 切语言并保存记忆
-        self.lang = lang
-        self.S = TEXTS[lang]
-        self.cfg["lang"] = lang
-        core.save_config(self.cfg)
-        # 就地重建（各 _build 方法幂等；复用 __init__ 创建的 var，勾选/输入值天然保留）
+        # 各 _build 方法幂等；复用 __init__ 创建的 var，勾选/输入值天然保留。
         self.root.title(self.S["w_title"] % (APP_CN, APP_EN, APP_VER))
+        self.root.configure(bg=str(BG))
+        dark = pal.current_theme() == THEME_DARK
+        apply_theme_defaults(self.root)
+        apply_window_theme(self.root, dark)
+        apply_theme_to_toplevels(self.root, dark)
         self._style()
         self._menu()
         self._top(self.root)
@@ -297,11 +309,10 @@ class AppBase:
         self._log(self.root)
         self._status(self.root)
         self.status_var.set(self.S["st_ready"])
-        self.reload_rows()  # books 数据在内存，整表重灌（含勾选状态）
-        self._fill_chap_pick()  # 重建后重填「试分书籍」下拉
-        self._fill_clean_pick()  # 重建后重填「预览书籍」下拉
-        # 新建的按钮默认是 normal：把「忙 / 试分中」的置灰状态补回来
-        # （switch_lang 只在不忙时允许，这里实际只在试分中重建时才起作用）
+        self.reload_rows()
+        self._fill_chap_pick()
+        self._fill_clean_pick()
+        # 新建的按钮默认是 normal：把「忙 / 试分中」的置灰状态补回来。
         self._sync_chap_buttons()
         try:
             self.nb.select(cur_tab)
@@ -309,7 +320,51 @@ class AppBase:
             self.nb.select(0)
         if old_log:
             self.logbox.insert("end", old_log + "\n")
+
+    def switch_lang(self, lang):
+        """窗口内即时切换语言：就地重建全部界面控件（数据留在 self.books）。"""
+        if lang == self.lang:
+            return
+        if self.busy:
+            # radiobutton 会先改变量再调命令：拒绝切换时把圆点拨回实际语言。
+            self._lang_rb.set(self.lang)
+            messagebox.showinfo(self.S["lang_busy"], self.S["lang_busy_msg"])
+            return
+        self.lang = lang
+        self.S = TEXTS[lang]
+        self.cfg["lang"] = lang
+        core.save_config(self.cfg)
+        self._rebuild_ui()
         self.log("✓ Language switched / 语言已切换：%s" % ("English" if lang == EN else "中文"))
+
+    def switch_theme(self, pref, _force=False):
+        """切换显示主题：auto 跟随 Windows，light/dark 固定；立即重建界面。"""
+        if pref not in (THEME_AUTO, THEME_LIGHT, THEME_DARK):
+            pref = THEME_AUTO
+        if (not _force and pref == self.ui_theme
+                and pal.effective_theme(pref) == pal.current_theme()):
+            return
+        if self.busy:
+            # 同上：菜单变量先被 radiobutton 改掉，拒绝时拨回当前实际偏好。
+            self._theme_rb.set(self.ui_theme)
+            messagebox.showinfo(self.S["theme_busy"], self.S["theme_busy_msg"])
+            return
+        self.ui_theme = pref
+        self.cfg["ui_theme"] = pref
+        core.save_config(self.cfg)
+        pal.apply_theme(pref)
+        self._rebuild_ui()
+        label = {THEME_AUTO: self.S["theme_auto"],
+                 THEME_LIGHT: self.S["theme_light"],
+                 THEME_DARK: self.S["theme_dark"]}[pref]
+        self.log(self.S["log_theme_changed"].format(label))
+
+    def _watch_system_theme(self):
+        """自动模式下轮询 Windows 颜色模式；忙时先不重建，等空闲后再跟进。"""
+        if (self.ui_theme == THEME_AUTO and not self.busy
+                and pal.effective_theme(THEME_AUTO) != pal.current_theme()):
+            self.switch_theme(THEME_AUTO, _force=True)
+        self.root.after(1000, self._watch_system_theme)
 
     def on_close(self):
         cfg = self.cfg
@@ -388,11 +443,13 @@ class AppBase:
         S = self.S
         w = tk.Toplevel(self.root)
         w.title(title)
+        w.configure(bg=BG)
         _center_win(w, 640, 520)  # 说明窗同样按 DPR 缩放并居中
         # 按钮先占位：正文 expand=True 会把后 pack 的按钮挤成 0 高
         ttk.Button(w, text=S["d_close"], style="Soft.TButton",
                    command=w.destroy).pack(side="bottom", pady=px(8))
-        t = tk.Text(w, wrap="word", font=FONT, padx=px(12), pady=px(10),
+        t = tk.Text(w, wrap="word", font=FONT, bg=FIELD, fg=INK,
+                    padx=px(12), pady=px(10),
                     relief="flat", borderwidth=0, highlightthickness=0)
         self._insert_with_links(t, body)
         t.pack(fill="both", expand=True, padx=px(6), pady=(px(6), 0))
@@ -446,7 +503,7 @@ class AppBase:
 
         body = tk.Frame(w, bg=BG)
         body.pack(fill="both", expand=True, padx=px(10))
-        txt = tk.Text(body, wrap="word", font=FONT, bg="#FFFFFF", fg=INK,
+        txt = tk.Text(body, wrap="word", font=FONT, bg=FIELD, fg=INK,
                       relief="flat", borderwidth=0, highlightthickness=1,
                       highlightbackground=LINE, highlightcolor=BLUE,
                       padx=px(12), pady=px(10), spacing3=px(2))
@@ -467,7 +524,7 @@ class AppBase:
                            style="Card.TLabelframe")
         f.pack(fill="x", padx=px(8), pady=(0, px(4)))
         f.pack_propagate(False)
-        self.logbox = tk.Text(f, height=7, font=FONT_S, bg="#FFFFFF",
+        self.logbox = tk.Text(f, height=7, font=FONT_S, bg=FIELD, fg=INK,
                               relief="flat", borderwidth=0, highlightthickness=1,
                               highlightbackground=LINE, highlightcolor=BLUE)
         sb = ttk.Scrollbar(f, orient="vertical", command=self.logbox.yview)

@@ -21,10 +21,15 @@ import core
 from ..cover_picker import CoverPicker, _book_key
 from ..i18n import EN, ZH
 from ..palette import (
-    BG, BLUE, BLUE_D, CARD,
-    FONT, FONT_B, FONT_S, GREEN_BTN,
-    GREEN_BTN_D, INK, LINE, MONO,
-    MUTED, RED,
+    BG, BLUE, BLUE_D, BTN_ACTIVE, BTN_ACTIVE_BORDER, BTN_BG,
+    BTN_BORDER, BTN_DISABLED, BTN_PRESSED, CARD, DISABLED_FG, FIELD,
+    FONT, FONT_B, FONT_S, GREEN_BTN, GREEN_BTN_D,
+    HEAD_ACTIVE, HEAD_BG, HEAD_FG, HOVER, INK, LINE, MONO, MUTED, MUTED_2, MUTED_3,
+    ON_ACCENT, ON_ACCENT_DISABLED, ON_GO, PRESS, RED, SCROLL_ACTIVE, SCROLL_BG,
+    SELECT_BG, SOFT_ACTIVE, SOFT_ACTIVE_BORDER, SOFT_BG, SOFT_BORDER,
+    SOFT_DISABLED, SOFT_DISABLED_FG, SOFT_FG, SOFT_PRESSED, SUCCESS,
+    TAB_ACTIVE, TAB_BG, TAB_FG, THEME_AUTO, THEME_DARK, THEME_LIGHT,
+    TROUGH, WARN, menu_kwargs,
 )
 from ..theme_picker import ThemePicker, theme_title
 from ..uiutil import _ellipsize, _wrap_label, px
@@ -36,11 +41,11 @@ class LayoutMixin:
     """
 
     def _style(self):
-        """卡片式扁平皮肤。
+        """卡片式扁平皮肤（浅色 / 深色共用一套结构，只换色板）。
 
         tkinter 画不了圆角和阴影，能做的是把「凹陷灰框 + 一样重的按钮」换成
-        「浅底 + 1px 描边 + 分层按钮」，观感立刻从 Win98 拉到现代系统工具。
-        色值故意和网页版同一套，两端看起来才像同一个软件。
+        「底层-卡片-描边分层 + 三级按钮」。色值全部来自 palette，切换主题时
+        重建界面并重新执行本函数，所以浅色与深色的控件状态一一对应。
         """
         st = ttk.Style()
         try:
@@ -51,7 +56,7 @@ class LayoutMixin:
         st.configure(".", background=BG, font=FONT, foreground=INK)
 
         # ---- 容器 ----
-        # 所有容器底层一律铺白：卡片是白的，控件若还留着灰底，就会在卡片里
+        # 所有容器底层一律铺当前 CARD：控件若还留着系统灰底，就会在卡片里
         # 冒出一个个灰方块——这正是「背景颜色不统一」的来源。
         for name in ("TFrame", "Card.TFrame", "TLabel", "Card.TLabel",
                      "TCheckbutton", "Card.TCheckbutton",
@@ -69,56 +74,65 @@ class LayoutMixin:
                      font=FONT_S)
 
         # ---- 按钮：三级配色 ----
-        # 卡片是白的，按钮若也用白底（旧版 #FFFFFF），就只剩 1px 描边能看出边界，
-        # 一眼扫过去像几段文字。这里给「没写 style」的按钮一个中性浅灰蓝兜底：
-        #   主操作 = 实心蓝/绿（Accent / Go），次操作 = 浅蓝描边（Soft），
-        #   其余 = 中性灰蓝（本样式）。层次自上而下递减，且都明显区别于 CARD。
-        st.configure("TButton", background="#E9EEF4", foreground=INK,
-                     bordercolor="#C0CBD6", lightcolor="#E9EEF4",
-                     darkcolor="#E9EEF4", focuscolor="#E9EEF4",
+        # 没写 style 的按钮给一个中性底，明显区别于 CARD；
+        # 主操作 = 实心蓝/绿（Accent / Go），次操作 = 描边蓝（Soft）。
+        st.configure("TButton", background=BTN_BG, foreground=INK,
+                     bordercolor=BTN_BORDER, lightcolor=BTN_BG,
+                     darkcolor=BTN_BG, focuscolor=BTN_BG,
                      padding=(px(10), px(4)), relief="flat",
                      borderwidth=px1)
         st.map("TButton",
-               background=[("disabled", "#F2F3F5"), ("pressed", "#D2DCE7"),
-                           ("active", "#DEE6EF")],
-               lightcolor=[("pressed", "#D2DCE7"), ("active", "#DEE6EF")],
-               darkcolor=[("pressed", "#D2DCE7"), ("active", "#DEE6EF")],
-               foreground=[("disabled", "#A8ADB4")],
-               bordercolor=[("active", "#A9B8C7")])
+               background=[("disabled", BTN_DISABLED), ("pressed", BTN_PRESSED),
+                           ("active", BTN_ACTIVE)],
+               lightcolor=[("pressed", BTN_PRESSED), ("active", BTN_ACTIVE)],
+               darkcolor=[("pressed", BTN_PRESSED), ("active", BTN_ACTIVE)],
+               foreground=[("disabled", DISABLED_FG)],
+               bordercolor=[("active", BTN_ACTIVE_BORDER)])
 
-        for name, bg, bg_d in (("Accent.TButton", BLUE, BLUE_D),
-                               ("Go.TButton", GREEN_BTN, GREEN_BTN_D)):
-            st.configure(name, background=bg, foreground="#FFFFFF",
+        for name, bg, bg_d, fg in (
+                ("Accent.TButton", BLUE, BLUE_D, ON_ACCENT),
+                ("Go.TButton", GREEN_BTN, GREEN_BTN_D, ON_GO)):
+            st.configure(name, background=bg, foreground=fg,
                          bordercolor=bg_d, lightcolor=bg, darkcolor=bg,
                          focuscolor=bg, padding=(px(14), px(5)))
             st.map(name,
-                   background=[("disabled", "#B9C4CF"), ("pressed", bg_d),
+                   background=[("disabled", BTN_ACTIVE), ("pressed", bg_d),
                                ("active", bg_d)],
-                   foreground=[("disabled", "#F0F2F4")])
+                   foreground=[("disabled", ON_ACCENT_DISABLED)])
 
-        # 浅蓝描边：次级但重要的按键（全选/试分全部/规则包等），
-        # 白底太素、实心又抢主按钮的戏
-        st.configure("Soft.TButton", background="#D7E6F8", foreground="#174D85",
-                     bordercolor="#9DC0E4", lightcolor="#D7E6F8",
-                     darkcolor="#D7E6F8", focuscolor="#D7E6F8",
+        # 描边蓝：次级但重要的按键（全选/试分全部/规则包等）
+        st.configure("Soft.TButton", background=SOFT_BG, foreground=SOFT_FG,
+                     bordercolor=SOFT_BORDER, lightcolor=SOFT_BG,
+                     darkcolor=SOFT_BG, focuscolor=SOFT_BG,
                      padding=(px(10), px(4)))
         st.map("Soft.TButton",
-               background=[("disabled", "#EDF1F5"), ("pressed", "#BCD4EF"),
-                           ("active", "#C8DEF6")],
-               lightcolor=[("pressed", "#BCD4EF"), ("active", "#C8DEF6")],
-               darkcolor=[("pressed", "#BCD4EF"), ("active", "#C8DEF6")],
-               foreground=[("disabled", "#9BAAB8")],
-               bordercolor=[("active", "#7FA9D6")])
+               background=[("disabled", SOFT_DISABLED), ("pressed", SOFT_PRESSED),
+                           ("active", SOFT_ACTIVE)],
+               lightcolor=[("pressed", SOFT_PRESSED), ("active", SOFT_ACTIVE)],
+               darkcolor=[("pressed", SOFT_PRESSED), ("active", SOFT_ACTIVE)],
+               foreground=[("disabled", SOFT_DISABLED_FG)],
+               bordercolor=[("active", SOFT_ACTIVE_BORDER)])
 
-        # ---- 页签：选中项白底并往下压 2px，像贴在内容上 ----
-        # 页签条本身也用白底，否则顶栏白 → 页签灰 → 内容白，窗口被切成三截。
+        # ---- 菜单栏：Windows 原生 menubar 不随 tk 色板变，改用自己的 Menubutton ----
+        st.configure("Menu.TMenubutton", background=CARD, foreground=INK,
+                     bordercolor=CARD, lightcolor=CARD, darkcolor=CARD,
+                     focuscolor=CARD, padding=(px(6), px(2)), relief="flat",
+                     borderwidth=0)
+        st.map("Menu.TMenubutton",
+               background=[("active", HOVER), ("pressed", PRESS)],
+               foreground=[("active", INK)])
+        # Menubutton 默认布局带 indicator，文字后会多一个倒三角；菜单展开靠
+        # 组件自身绑定，不需要那个箭头，直接沿用普通按钮的「边框 + 文字」布局。
+        st.layout("Menu.TMenubutton", st.layout("TButton"))
+
+        # ---- 页签：选中项与内容同色并往下压 2px，像贴在内容上 ----
         st.configure("TNotebook", background=CARD, bordercolor=LINE,
                      borderwidth=px1, tabmargins=(px(2), px(3), px(2), 0))
-        st.configure("TNotebook.Tab", background="#E9EDF2", foreground=MUTED,
+        st.configure("TNotebook.Tab", background=TAB_BG, foreground=TAB_FG,
                      bordercolor=LINE, padding=(px(14), px(5)),
-                     lightcolor="#E9EDF2", darkcolor="#E9EDF2")
+                     lightcolor=TAB_BG, darkcolor=TAB_BG)
         st.map("TNotebook.Tab",
-               background=[("selected", CARD), ("active", "#F1F4F8")],
+               background=[("selected", CARD), ("active", TAB_ACTIVE)],
                foreground=[("selected", INK)],
                expand=[("selected", (0, 0, 0, px(2)))])
 
@@ -126,44 +140,44 @@ class LayoutMixin:
         st.configure("Treeview", background=CARD, fieldbackground=CARD,
                      foreground=INK, rowheight=px(26), bordercolor=LINE,
                      borderwidth=px1, font=FONT, lightcolor=LINE, darkcolor=LINE)
-        st.configure("Treeview.Heading", background="#E7EAED", foreground="#3C4147",
+        st.configure("Treeview.Heading", background=HEAD_BG, foreground=HEAD_FG,
                      font=FONT_B, relief="flat", padding=(px(6), px(5)),
                      bordercolor=LINE)
-        st.map("Treeview.Heading", background=[("active", "#DFE3E7")])
-        st.map("Treeview", background=[("selected", "#D6E4F2")],
+        st.map("Treeview.Heading", background=[("active", HEAD_ACTIVE)])
+        st.map("Treeview", background=[("selected", SELECT_BG)],
                foreground=[("selected", INK)])
 
         # ---- 输入类 ----
-        st.configure("TEntry", fieldbackground="#FFFFFF", foreground=INK,
-                     bordercolor=LINE, lightcolor="#FFFFFF", darkcolor="#FFFFFF",
+        st.configure("TEntry", fieldbackground=FIELD, foreground=INK,
+                     bordercolor=LINE, lightcolor=FIELD, darkcolor=FIELD,
                      insertcolor=INK, padding=(px(6), px(3)))
         st.map("TEntry", bordercolor=[("focus", BLUE)],
                lightcolor=[("focus", BLUE)])
-        st.configure("TCombobox", fieldbackground="#FFFFFF", background=CARD,
+        st.configure("TCombobox", fieldbackground=FIELD, background=CARD,
                      foreground=INK, bordercolor=LINE, arrowcolor=MUTED,
                      padding=(px(5), px(3)))
         st.map("TCombobox", bordercolor=[("focus", BLUE)],
-               fieldbackground=[("readonly", "#FFFFFF")],
+               fieldbackground=[("readonly", FIELD)],
                foreground=[("readonly", INK)])
-        st.configure("TSpinbox", fieldbackground="#FFFFFF", bordercolor=LINE,
+        st.configure("TSpinbox", fieldbackground=FIELD, bordercolor=LINE,
                      arrowcolor=MUTED, padding=(px(4), px(3)))
 
         # ---- 进度条 / 滚动条 / 分隔线 ----
-        st.configure("TProgressbar", troughcolor="#EBEEF2", background=BLUE,
-                     bordercolor="#EBEEF2", lightcolor=BLUE, darkcolor=BLUE,
+        st.configure("TProgressbar", troughcolor=TROUGH, background=BLUE,
+                     bordercolor=TROUGH, lightcolor=BLUE, darkcolor=BLUE,
                      thickness=px(10))
-        st.configure("TScrollbar", background="#D3D7DC", troughcolor=BG,
+        st.configure("TScrollbar", background=SCROLL_BG, troughcolor=BG,
                      bordercolor=BG, arrowcolor=MUTED, width=px(12),
-                     lightcolor="#D3D7DC", darkcolor="#D3D7DC")
-        st.map("TScrollbar", background=[("active", "#C3C8CE")])
+                     lightcolor=SCROLL_BG, darkcolor=SCROLL_BG)
+        st.map("TScrollbar", background=[("active", SCROLL_ACTIVE)])
         st.configure("TSeparator", background=LINE)
 
         # 下拉列表（这是原生 Listbox，只能走 option 数据库）
         try:
-            self.root.option_add("*TCombobox*Listbox.background", "#FFFFFF")
-            self.root.option_add("*TCombobox*Listbox.foreground", INK)
-            self.root.option_add("*TCombobox*Listbox.selectBackground", BLUE)
-            self.root.option_add("*TCombobox*Listbox.selectForeground", "#FFFFFF")
+            self.root.option_add("*TCombobox*Listbox.background", str(FIELD))
+            self.root.option_add("*TCombobox*Listbox.foreground", str(INK))
+            self.root.option_add("*TCombobox*Listbox.selectBackground", str(BLUE))
+            self.root.option_add("*TCombobox*Listbox.selectForeground", str(ON_GO))
             self.root.option_add("*TCombobox*Listbox.borderWidth", px1)
         except tk.TclError:
             pass
@@ -205,32 +219,55 @@ class LayoutMixin:
             self._cardify(c)
 
     def _menu(self):
+        """自建菜单栏：Windows 原生 menubar 不跟随 tk 色板，深色下会留一条白边。"""
         S = self.S
-        m = tk.Menu(self.root)
-        self.root.configure(menu=m)
-        fm = tk.Menu(m, tearoff=0)
+        mk = menu_kwargs()
+        bar = self._menubar = ttk.Frame(self.root, style="Card.TFrame")
+        bar.pack(side="top", fill="x", padx=px(2), pady=(px(2), 0))
+
+        def _add(text, menu):
+            # ttk.Menubutton 默认 width 会按约 20 字符撑开；width=0 表示
+            # 只按文字实际宽度 + padding 排布，和原来的原生菜单项一样紧凑。
+            ttk.Menubutton(bar, text=text, menu=menu, width=0,
+                           style="Menu.TMenubutton").pack(side="left")
+
+        fm = tk.Menu(bar, tearoff=0, **mk)
         fm.add_command(label=S["m_pick_dir"], command=self.pick_dir)
         fm.add_command(label=S["m_rescan"], command=self.do_scan)
         fm.add_command(label=S["m_rescan_fresh"], command=lambda: self.do_scan(fresh=True))
         fm.add_separator()
         fm.add_command(label=S["m_quit"], command=self.on_close)
-        m.add_cascade(label=S["m_file"], menu=fm)
-        sm = tk.Menu(m, tearoff=0)
+        _add(S["m_file"], fm)
+
+        sm = tk.Menu(bar, tearoff=0, **mk)
         sm.add_command(label=S["m_sel_all"], command=lambda: self.set_all(True))
         sm.add_command(label=S["m_sel_none"], command=lambda: self.set_all(False))
         sm.add_command(label=S["m_invert"], command=self.invert_sel)
         sm.add_separator()
         sm.add_command(label=S["m_sel_dup"], command=self.sel_dup)
         sm.add_command(label=S["m_export_csv"], command=self.export_list)
-        m.add_cascade(label=S["m_lib"], menu=sm)
-        lm = tk.Menu(m, tearoff=0)
+        _add(S["m_lib"], sm)
+
+        # 「显示」= 语言 + 主题；原「语言 Language」整体降为二级菜单。
+        vm = tk.Menu(bar, tearoff=0, **mk)
+        lm = tk.Menu(vm, tearoff=0, **mk)
         self._lang_rb = tk.StringVar(value=self.lang)
         lm.add_radiobutton(label="中文", value=ZH, variable=self._lang_rb,
                            command=lambda: self.switch_lang(ZH))
         lm.add_radiobutton(label="English", value=EN, variable=self._lang_rb,
                            command=lambda: self.switch_lang(EN))
-        m.add_cascade(label=S["m_lang"], menu=lm)
-        hm = tk.Menu(m, tearoff=0)
+        vm.add_cascade(label=S["m_lang"], menu=lm)
+        tm = tk.Menu(vm, tearoff=0, **mk)
+        self._theme_rb = tk.StringVar(value=self.ui_theme)
+        for value, key in ((THEME_AUTO, "theme_auto"),
+                           (THEME_LIGHT, "theme_light"),
+                           (THEME_DARK, "theme_dark")):
+            tm.add_radiobutton(label=S[key], value=value, variable=self._theme_rb,
+                               command=lambda v=value: self.switch_theme(v))
+        vm.add_cascade(label=S["m_theme"], menu=tm)
+        _add(S["m_view"], vm)
+
+        hm = tk.Menu(bar, tearoff=0, **mk)
         hm.add_command(label=S["m_usage"],
                        command=lambda: self.show_text(S["usage_title"], S["help_text"]))
         hm.add_command(label=S["m_disclaimer"],
@@ -238,7 +275,8 @@ class LayoutMixin:
         hm.add_separator()
         hm.add_command(label=S["m_check_update"], command=self.check_update)
         hm.add_command(label=S["m_about"], command=self.show_about)
-        m.add_cascade(label=S["m_help"], menu=hm)
+        _add(S["m_help"], hm)
+        ttk.Separator(self.root, orient="horizontal").pack(side="top", fill="x")
 
     def _top(self, root):
         S = self.S
@@ -319,7 +357,7 @@ class LayoutMixin:
         self.tv.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.tv.pack(side="left", fill="both", expand=True)
-        self.tv.tag_configure("dup", foreground="#C05621")
+        self.tv.tag_configure("dup", foreground=WARN)
         self.tv.bind("<Double-1>", self.toggle_row)
         self.tv.bind("<Button-3>", self.popup)
 
@@ -373,7 +411,7 @@ class LayoutMixin:
             row = ttk.Frame(inner)
             cb = ttk.Checkbutton(row, text=name, variable=self.rule_vars[r["id"]])
             cb.pack(anchor="w", padx=px(8), pady=(px(3), 0))
-            lab = ttk.Label(row, text="    " + tip, foreground="#777777",
+            lab = ttk.Label(row, text="    " + tip, foreground=MUTED_2,
                             font=FONT_S, wraplength=px(236))
             lab.pack(anchor="w", padx=px(8))
             row.pack(anchor="w", fill="x")
@@ -400,7 +438,7 @@ class LayoutMixin:
 
         # 「下面还有 N 条」提示：光有滚动条不够，一屏只显示 6~8 条时
         # 用户会以为规则就这么多（v1.3.4 的简繁选项就是这样被忽视的）。
-        self.rule_hint = ttk.Label(left, text="", foreground="#C05621",
+        self.rule_hint = ttk.Label(left, text="", foreground=WARN,
                                    font=FONT_S, wraplength=px(272))
         self.rule_hint.pack(side="bottom", fill="x", padx=px(8), pady=(0, px(2)))
 
@@ -495,13 +533,13 @@ class LayoutMixin:
         self.cmp_var = tk.StringVar(value="")
         # 清洗详情单独占按钮下面一行：按钮行现在还有「预览书籍」下拉框，
         # 再挤在右边已经放不下；按可用宽度折行，始终左对齐。
-        cmp_lab = ttk.Label(bar, textvariable=self.cmp_var, foreground="#2E7D32",
+        cmp_lab = ttk.Label(bar, textvariable=self.cmp_var, foreground=SUCCESS,
                             justify="left", anchor="w")
         cmp_lab.pack(fill="x", pady=(px(4), 0))
         cmp_lab.bind("<Configure>", _wrap_label)
         # 提示文字单独占一行，并按可用宽度自动换行：跟按钮挤在同一行时，
         # 窗口一窄就被切掉，用户得拉宽窗口才看得到后半句。
-        self.hint_lab = ttk.Label(bar, text=S["clean_hint"], foreground="#666666",
+        self.hint_lab = ttk.Label(bar, text=S["clean_hint"], foreground=MUTED_3,
                                   justify="left", anchor="w")
         self.hint_lab.pack(fill="x", pady=(px(2), 0))
         self.hint_lab.bind("<Configure>", _wrap_label)
@@ -526,7 +564,7 @@ class LayoutMixin:
         f = ttk.LabelFrame(parent, text=title, style="Card.TLabelframe")
         f.pack(side="left", fill="both", expand=True, padx=px(2))
         # width 必须给小值：pack 按顺序满足请求宽度，80 字符会吃满空间导致两栏不等分
-        t = tk.Text(f, wrap="word", font=MONO, width=30, height=10, bg="#FFFFFF",
+        t = tk.Text(f, wrap="word", font=MONO, width=30, height=10, bg=FIELD, fg=INK,
                     relief="flat", borderwidth=0, highlightthickness=1,
                     highlightbackground=LINE, highlightcolor=BLUE)
         sb = ttk.Scrollbar(f, orient="vertical", command=t.yview)
@@ -565,7 +603,7 @@ class LayoutMixin:
                                         style="Soft.TButton",
                                         command=self.export_chap_tree)
         self.btn_chap_tree.pack(side="left", padx=(0, px(6)))
-        ttk.Label(pick, text=S["chap_pick_hint"], foreground="#666666",
+        ttk.Label(pick, text=S["chap_pick_hint"], foreground=MUTED_3,
                   font=FONT_S).pack(side="left")
         # 每本书可以有自己的分章正则：留空就用上面的全局正则
         prow = ttk.Frame(f)
@@ -577,14 +615,14 @@ class LayoutMixin:
         ttk.Button(prow, text=S["book_re_clr"],
                    command=self.clear_book_re).pack(side="left")
         self.re_state = tk.StringVar(value="")
-        ttk.Label(prow, textvariable=self.re_state, foreground="#2E7D32",
+        ttk.Label(prow, textvariable=self.re_state, foreground=SUCCESS,
                   font=FONT_S).pack(side="left", padx=px(6))
         e_book.bind("<Return>", lambda _e: self.store_book_re())
         e_book.bind("<FocusOut>", lambda _e: self.store_book_re())
         self.cb_chap.bind("<<ComboboxSelected>>", lambda _e: self.sync_book_re())
         self._re_book = None
         ttk.Label(f, text=S["chap_hint"],
-                  foreground="#666666", font=FONT_S).pack(anchor="w", padx=px(8))
+                  foreground=MUTED_3, font=FONT_S).pack(anchor="w", padx=px(8))
         wrap = ttk.Frame(f)
         wrap.pack(fill="both", expand=True, padx=px(8), pady=px(4))
         self.tv_chap = ttk.Treeview(wrap, columns=("no", "title", "chars", "check"),
@@ -700,7 +738,7 @@ class LayoutMixin:
         self.pb = ttk.Progressbar(bar, variable=self.prog_var, maximum=100)
         self.pb.pack(side="left", fill="x", expand=True, padx=px(10))
         ttk.Label(f, text=S["out_note"],
-                  foreground="#777777", font=FONT_S).pack(anchor="w", padx=px(8))
+                  foreground=MUTED_2, font=FONT_S).pack(anchor="w", padx=px(8))
         for g in (g1, g2, g3):
             self._cardify(g)
 

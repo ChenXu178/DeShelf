@@ -25,7 +25,9 @@ import queue
 import re
 import tempfile
 from .i18n import EN
-from .palette import BG, BLUE, CARD, FONT_B, FONT_S, INK, LINE, MAT_BG, MAT_LINE, MUTED
+from .palette import (
+    BG, BLUE, CARD, FONT_B, FONT_S, INK, LINE, MAT_BG, MAT_LINE, MUTED, PAPER,
+)
 from .uiutil import _center_win, px
 try:  # 缩略图平滑缩放；没有 Pillow 时退回整数抽样
     from PIL import Image as _PILImage
@@ -269,14 +271,14 @@ class ThemePicker:
         mat.pack()
         box = self._pv_box = tk.Frame(mat, width=px(THEME_PREVIEW_W),
                                       height=px(THEME_PREVIEW_H),
-                                      bg="#FFFFFF", highlightthickness=1,
+                                      bg=PAPER, highlightthickness=1,
                                       highlightbackground=LINE, bd=0)
         box.pack_propagate(False)
         box.pack(padx=self._pv_pad, pady=self._pv_pad)
-        self.pv_hint = tk.Label(box, text=S["theme_rendering"], bg="#FFFFFF",
+        self.pv_hint = tk.Label(box, text=S["theme_rendering"], bg=PAPER,
                                 fg=MUTED, font=FONT_S, justify="center")
         self.pv_hint.place(relx=.5, rely=.5, anchor="center")
-        self.pv_img = tk.Label(box, bd=0, bg="#FFFFFF")
+        self.pv_img = tk.Label(box, bd=0, bg=PAPER)
 
         # 预览视口：改宽高就换一种设备的排版结果（手机 / Kindle / 桌面…）；
         # 旁边的 PPI 决定渲染密度 —— 分辨率相同而 PPI 更高，正文相对更大
@@ -375,13 +377,13 @@ class ThemePicker:
         # padx 只是下限（实际由列宽居中决定），pady 决定行距与上下留白
         card.grid(row=0, column=0, padx=gap, pady=px(THEME_GRID_MARGIN),
                   sticky="n")
-        box = tk.Frame(card, bg="#FFFFFF", highlightthickness=1,
+        box = tk.Frame(card, bg=PAPER, highlightthickness=1,
                        highlightbackground=LINE, bd=0,
                        width=px(160), height=px(260))
         box.pack_propagate(False)  # 尺寸由布局定，图片只往里缩/放
         box.pack(padx=pad, pady=(px(8), px(4)))
-        img = tk.Label(box, bd=0, bg="#FFFFFF")
-        hint = tk.Label(box, bg="#FFFFFF", fg=MUTED, font=FONT_S,
+        img = tk.Label(box, bd=0, bg=PAPER)
+        hint = tk.Label(box, bg=PAPER, fg=MUTED, font=FONT_S,
                         justify="center", wraplength=px(140))
         hint.place(relx=.5, rely=.5, anchor="center")
         name = tk.Label(card, text=theme_title(t, self.S, self.lang), bg=CARD,

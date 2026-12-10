@@ -21,7 +21,9 @@ import base64
 import io
 import os
 import queue
-from .palette import BG, CARD, FONT_B, FONT_S, INK, LINE, MUTED, RED
+from .palette import (
+    BG, CARD, FONT_B, FONT_S, INK, LINE, MUTED, RED, menu_kwargs,
+)
 from .theme_picker import _cache_dir
 from .uiutil import _SCALE, _center_win, _wrap_label, px, safe_name
 try:  # 封面卡片的平滑缩放；没有 Pillow 时退回整数抽样
@@ -119,7 +121,11 @@ def _source_from_bytes(data, name="cover.jpg"):
 
 
 def _fit_photo(src, w, h):
-    """封面等比缩进 (w, h) 的框里、四周补白：书封比例不一，硬拉伸会变形。"""
+    """封面等比缩进 (w, h) 的框里，空缺处补当前卡片底色。
+
+    书封比例不一，硬拉伸会变形；以前固定补纯白，深色主题下四周就露出一圈
+    白边。改成卡片同色后，留白与容器连成一片，比例与布局都不用动。
+    """
     if src is None:
         return None
     w, h = max(1, int(w)), max(1, int(h))
@@ -128,7 +134,7 @@ def _fit_photo(src, w, h):
         try:
             im = obj.copy()
             im.thumbnail((w, h), getattr(_PILImage, "LANCZOS", 1))
-            box = _PILImage.new("RGB", (w, h), "#FFFFFF")
+            box = _PILImage.new("RGB", (w, h), str(CARD))
             box.paste(im, ((w - im.size[0]) // 2, (h - im.size[1]) // 2))
             try:
                 from PIL import ImageTk
@@ -259,11 +265,11 @@ class CoverPicker:
         card = tk.Frame(self._inner, bg=CARD, highlightthickness=1,
                         highlightbackground=LINE, bd=0)
         card.grid(row=0, column=0, padx=gap // 2, pady=gap // 2, sticky="n")
-        box = tk.Frame(card, bg="#FFFFFF", bd=0, width=tw, height=th)
+        box = tk.Frame(card, bg=CARD, bd=0, width=tw, height=th)
         box.pack_propagate(False)  # 尺寸固定，图片只往里缩
         box.pack(padx=pad, pady=(pad, px(4)))
-        img = tk.Label(box, bd=0, bg="#FFFFFF")
-        hint = tk.Label(box, bg="#FFFFFF", fg=MUTED, font=FONT_S,
+        img = tk.Label(box, bd=0, bg=CARD)
+        hint = tk.Label(box, bg=CARD, fg=MUTED, font=FONT_S,
                         text=S["cover_preparing"], justify="center",
                         wraplength=tw - px(10))
         hint.place(relx=.5, rely=.5, anchor="center")
@@ -284,13 +290,13 @@ class CoverPicker:
     def _menu(self, e, i):
         """右键菜单：换成本地图片、从网络下载，或（没有本地封面时）换内置风格。"""
         S = self.S
-        m = tk.Menu(self._win, tearoff=0)
+        m = tk.Menu(self._win, tearoff=0, **menu_kwargs())
         m.add_command(label=S["cover_pick_img"],
                       command=lambda: self.pick_image(i))
         m.add_command(label=S["cover_dl"],
                       command=lambda: self.download(i))
         if self._can_set_default(i):  # 有同名本地图的书不给这一项
-            sub = tk.Menu(m, tearoff=0)
+            sub = tk.Menu(m, tearoff=0, **menu_kwargs())
             for sid in core.cover_style_ids():
                 sub.add_command(label=core.cover_style_name(sid, self.lang),
                                 command=lambda s=sid, k=i: self.set_default(k, s))

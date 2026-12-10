@@ -22,7 +22,10 @@ import jzasync
 import os
 from ..cover_picker import _chap_protect
 from ..i18n import EN
-from ..palette import BG, FONT_S, GREEN, INK, MONO, MUTED
+from ..palette import (
+    BG, DISABLED_FG, FIELD, FONT_S, GREEN, INK, MONO, MUTED, MUTED_2, MUTED_3,
+    menu_kwargs,
+)
 from ..uiutil import _center_win, _wrap_label, px
 
 class CleanMixin:
@@ -158,7 +161,7 @@ class CleanMixin:
             cb.state(["!disabled"] if on else ["disabled"])
             lab = self._rule_tip_by_id.get("imgcheck")
             if self._alive(lab):
-                lab.configure(foreground="#777777" if on else "#B4B4B4")
+                lab.configure(foreground=MUTED_2 if on else DISABLED_FG)
         cv = getattr(self, "_rules_canvas", None)
         inner = getattr(self, "_rule_inner", None)
         if self._alive(cv) and self._alive(inner):
@@ -270,11 +273,12 @@ class CleanMixin:
         S = self.S
         w = tk.Toplevel(self.root)
         w.title(S["b_edit_rules"])
+        w.configure(bg=BG)
         _center_win(w, 760, 520)
-        ttk.Label(w, text=S["custom_hint"], foreground="#666666", font=FONT_S,
+        ttk.Label(w, text=S["custom_hint"], foreground=MUTED_3, font=FONT_S,
                   wraplength=px(720), justify="left").pack(anchor="w", padx=px(10),
                                                            pady=(px(8), px(4)))
-        t = tk.Text(w, wrap="none", font=MONO, bg="#FFFFFF", relief="solid", bd=1)
+        t = tk.Text(w, wrap="none", font=MONO, bg=FIELD, fg=INK, relief="solid", bd=1)
         t.pack(fill="both", expand=True, padx=px(10), pady=px(4))
         t.insert("1.0", core.custom_to_text(self.custom_rules))
         bar = ttk.Frame(w)
@@ -873,7 +877,7 @@ class CleanMixin:
                 self._clean_refresh_after_skip(b)
             w.destroy()
 
-        menu = tk.Menu(w, tearoff=0)
+        menu = tk.Menu(w, tearoff=0, **menu_kwargs())
         menu.add_command(label=S["cleaned_menu_exclude"],
                          command=_exclude_selected)
 

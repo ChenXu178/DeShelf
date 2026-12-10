@@ -38,7 +38,7 @@ REPO = "DeShelf"
 RELEASES_URL = "https://github.com/%s/%s/releases" % (OWNER, REPO)
 ATOM_URL = "https://github.com/%s/%s/releases.atom" % (OWNER, REPO)
 # 用户指定的 Atom 兜底跳转地址（原样使用，不改写为 latest）
-LATEST_URL = "https://github.com/%s/%s/releases/lastset" % (OWNER, REPO)
+LATEST_URL = "https://github.com/%s/%s/releases" % (OWNER, REPO)
 API_URL = "https://api.github.com/repos/%s/%s/releases/latest" % (OWNER, REPO)
 
 REQUEST_TIMEOUT = 12
