@@ -3,7 +3,63 @@
 卷帙 DeShelf 的版本变更记录，最新在前；每个版本先中文、后英文。
 Release history for DeShelf, newest first: Chinese, then English.
 
-> 当前版本 / Current: **v1.6.2M** · 项目主页 / Home: [github.com/ChenXu178/DeShelf](https://github.com/ChenXu178/DeShelf)
+> 当前版本 / Current: **v1.6.3M** · 项目主页 / Home: [github.com/ChenXu178/DeShelf](https://github.com/ChenXu178/DeShelf)
+
+---
+
+## v1.6.3M
+
+### 中文
+
+这一版补上「看得舒服、更得及时、章名排得好看」三件事：界面支持自动 / 浅色 / 深色主题并跟随 Windows，帮助菜单加入检查更新，可在确认后下载 GitHub 发布包并自动替换重启；EPUB 章节标题把序号与标题文字拆开排版，5 套带装饰的主题连同缩略图一起更新。
+
+**功能新增**
+
+① **界面主题**——「显示 → 主题」新增自动 / 浅色 / 深色三档，默认自动：跟随 Windows 应用模式，读不到注册表时回落浅色；偏好写进 `~/.deshelf_config.json` 的 `ui_theme`。切换会就地重建界面，标题栏、菜单、输入框、日志、正文预览和提示 / 确认弹窗一起换肤；任务忙时拒绝切换并拨回原选项。
+② **检查更新**——「帮助 → 检查更新」后台请求 GitHub Releases：`api` 通道取最新 tag、更新说明与 `.exe` 资源，失败或限流自动回退 `releases.atom` 只显示版本与说明。发现新版本后弹出可滚动的详情窗；点「确定」从 GitHub 下载到临时目录（发布资源带 digest 时校验），再生成 PowerShell 替换脚本，等旧 EXE 的两个进程都退出后覆盖、解除锁定并重启；下次启动会提示上次替换是否失败。源码运行没有可替换的 EXE，Atom 兜底通道也没有可靠下载地址，这两种情况只打开发布页手动下载。
+③ **EPUB 章名分层**——章节标题在 XHTML 里改成 `<span class="chapter-number">` + `<span class="chapter-title">` 两段；带多级序号的整段算章号，其余算标题，没有序号时仍按原来一行输出。朱印素纸 / 夜航深蓝 / 玫瑰笺 / 海图蓝绿 / 酒红烫金五套主题把章号单独占一行并缩小，去掉序号上的装饰，装饰移到标题两侧；缩略图同步重渲，其它主题排版不变。
+
+**行为变更**
+
+① **联网出口增加检查更新**——默认仍不联网；只有主动点「检查更新」并确认下载时才访问 GitHub。检查更新与插图校验 / 下载、网络封面一样属于用户主动触发，书籍文本不会上传。
+② **项目署名更新**——「关于 / 版权与许可」与免责声明明确：本项目是二次修改与分发版本，当前维护者 / 分发者为 ChenXu178（github.com/ChenXu178/DeShelf），原项目由永远的兰兰（Lanlan Eternal）创作于 github.com/podcatcher962/DeShelf，原版权归原作者；原作者不对本分支的修改和行为负责。README 同步采用同一表述。
+③ **主题预览与导出一致**——主题预览页现在复用 `write_epub` 的标题结构，大图和缩略图看到的章号 / 标题分层与导出结果一致，不会再出现「预览一套、导出另一套」。
+
+**问题修复与优化**
+
+① **Atom 兜底链接修正**——备用发布页地址从误写的 `releases/lastset` 改回 `releases`。
+② **深色模式细节**——系统颜色每秒轮询一次；自动模式下若系统切换会重建界面，忙时等任务结束再跟进；Tk 默认选项、Toplevel 标题栏与 messagebox 都跟着当前主题，避免首帧白底与深色窗口里的白色弹窗。
+③ **替换脚本避坑**——同时等待 PyInstaller 引导父进程和 Python 子进程，覆盖失败带退避重试；清掉继承的 `_MEIPASS2` 等引导变量，避免新 EXE 复用旧解压目录报 DLL 错误。
+
+**不兼容变更**
+
+无。
+
+### English
+
+This release rounds out the interface, the update path and EPUB headings: the app supports Auto / Light / Dark display themes and follows Windows, Help gains Check for updates with opt-in download and self-replacement, and EPUB chapter headings split chapter numbers from title text with five decorated themes and their previews refreshed.
+
+**New features**
+
+(1) **Display themes.** “View → Theme” offers Auto / Light / Dark. Auto follows the Windows app mode and falls back to light when the registry value is unavailable; the choice is stored as `ui_theme` in `~/.deshelf_config.json`. Switching rebuilds the UI in place so title bars, menus, input fields, logs, the text preview and message / ask dialogs all follow; switching while a job is busy is refused and the menu reverts.
+(2) **Check for updates.** “Help → Check for updates” queries GitHub Releases in the background: the API channel supplies the latest tag, release notes and an `.exe` asset; on failure or rate limiting it falls back to `releases.atom` for version and notes only. A scrollable dialog shows the details; OK downloads from GitHub into a temp folder (verifying the asset digest when present), writes a PowerShell replacement script, waits for both PyInstaller processes, replaces and relaunches the EXE, and reports a failed replacement on the next start. Source mode has no EXE to replace and the Atom fallback has no reliable asset URL, so both just open the release page.
+(3) **Layered EPUB chapter headings.** Chapter pages now render `<span class="chapter-number">` and `<span class="chapter-title">` separately; a run of level numbers stays in the number span and the remaining text becomes the title, while headings with no number keep the old single-line output. Cinnabar Seal / Midnight Voyage / Rose Vellum / Sea Chart / Gilded Classics put the number on its own smaller line and move their decorations onto the title; previews were regenerated and other themes are unchanged.
+
+**Behavior changes**
+
+(1) **One more opt-in network path.** Nothing connects by default; GitHub is contacted only when you start “Check for updates” and confirm the download. Update checks join illustration verification / download and cover URLs as user-triggered network access; book text is never uploaded.
+(2) **Attribution updated.** “About / Copyright & License” and the disclaimer now state that this is a modified and redistributed fork: current maintainer / distributor ChenXu178 (github.com/ChenXu178/DeShelf), original project by Lanlan Eternal (github.com/podcatcher962/DeShelf) with copyright retained by the original author, who is not responsible for this fork. The READMEs use the same wording.
+(3) **Previews match exports.** The theme preview page reuses `write_epub`’s heading markup, so large previews and thumbnails show the same number / title split as the exported EPUB.
+
+**Fixes & optimisations**
+
+(1) **Atom fallback URL fixed.** The backup release page was misspelled `releases/lastset`; it is now `releases`.
+(2) **Dark-mode polish.** System colour mode is polled every second; in Auto mode a change rebuilds the UI, deferred while busy. Tk option defaults, Toplevel title bars and message boxes all follow the active theme, avoiding a white first frame or white dialogs in dark mode.
+(3) **Safer replacement.** The script waits for both the PyInstaller bootloader parent and the Python child, retries the copy with backoff, and clears inherited `_MEIPASS2`-style variables so the new EXE cannot reuse a stale unpack directory and fail to load Python DLLs.
+
+**Incompatible changes**
+
+None.
 
 ---
 
@@ -38,6 +94,7 @@ Release history for DeShelf, newest first: Chinese, then English.
 
 ① **旧源码入口失效**——`python Juanzhi_Desktop.py` 和 `import jzcore` 不再可用；源码启动改用 `python main.py`，模块导入改用 `import core` / `import jzui`。打包出的 EXE、`.deshelf_index.json` 与导出文件格式不受影响；仅影响直接调用旧模块的脚本 / 测试，仓库内独立 `_test_*.py` 已移除。
 ② **预览图文件名变更**——主题缩略图从 `.png` 改成 `.webp`；旧 PNG 仍可读回，但自行生成或引用缩略图的脚本要跟着改。
+③ **移除网页版**——`web/DeShelf.html` 与网页版专用测试脚本一并删除，README 只保留桌面版说明；自 v1.6.2M 起不再维护 Web 版。
 
 ### English
 
@@ -68,6 +125,7 @@ This release keeps joining the dots across cleaning, preview and layout: cleaned
 
 (1) **Old source entry points are removed.** `python Juanzhi_Desktop.py` and `import jzcore` no longer work; use `python main.py` and `import core` / `import jzui`. The packaged EXE, `.deshelf_index.json` and export formats are unaffected. Only scripts and tests that called the old top-level modules need updating; the standalone `_test_*.py` scripts were removed from the repository.
 (2) **Theme thumbnail names changed.** Preview images are now `.webp` instead of `.png`; existing PNGs are still read, but scripts that generate or reference thumbnails need to follow the new suffix.
+(3) **Web build removed.** `web/DeShelf.html` and the web-only test scripts are deleted, and both READMEs now describe the desktop build only. The web build is no longer maintained from v1.6.2M.
 
 ---
 
