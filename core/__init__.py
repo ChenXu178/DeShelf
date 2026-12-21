@@ -25,7 +25,7 @@ from .meta import (
     _TITLE_IN_TEXT, _AUTHOR_IN_TEXT, _FIELD_END, _BRACKET,
     _JUNK, AUTHOR_KEYS, _INVIS, _BRACKET_AUTHOR,
     _META_TAGS, _AUTHOR_BAD, _author_keys_re, _author_re,
-    _cut_field, _clean_author, _clean_name, guess_meta_detail,
+    _cut_field, _clean_author, _clean_name, _clean_title, guess_meta_detail,
     guess_meta,
 )
 from .scan import scan_file

@@ -41,6 +41,9 @@ _FIELD_END = re.compile(r"\s*%s\s*[:：]" % _FIELD_LABELS)
 _BRACKET = re.compile(r"《(.+?)》")
 
 
+_TITLE_WRAPPED = re.compile(r"^《([^《》]*)》$")
+
+
 _JUNK = re.compile(r"[（(].*?[]）)]|\[[^\]]*\]|\.txt$|\.TXT$", re.I)
 
 
@@ -110,6 +113,15 @@ def _clean_name(name):
     return re.sub(r"\s+", " ", name).strip()
 
 
+def _clean_title(title):
+    """书名被成对《》包裹时只留正文，其余形式（含半包裹/多重包裹）原样返回。"""
+    title = (title or "").strip()
+    m = _TITLE_WRAPPED.match(title)
+    if m:
+        title = m.group(1).strip()
+    return title
+
+
 def guess_meta_detail(filename, text, author_keys=None):
     """推断书名与作者，并给出各自的来源，无法识别时明确标为 "none"。
 
@@ -174,7 +186,7 @@ def guess_meta_detail(filename, text, author_keys=None):
             if cand and 1 < len(cand) <= 12:
                 author, author_from = cand, "filename"
 
-    return {"title": title.strip(), "author": author,
+    return {"title": _clean_title(title), "author": author,
             "title_from": title_from, "author_from": author_from}
 
 
@@ -182,4 +194,5 @@ def guess_meta(filename, text):
     """从文件名与正文开头推断 (书名, 作者)，书名兜底为文件名本身。"""
     d = guess_meta_detail(filename, text)
     title = d["title"] or _clean_name(os.path.splitext(os.path.basename(filename or ""))[0])
-    return (title.strip() or os.path.basename(filename or "")), d["author"]
+    title = _clean_title(title)
+    return (title.strip() or _clean_title(os.path.basename(filename or ""))), d["author"]
